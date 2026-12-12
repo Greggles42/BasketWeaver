@@ -518,6 +518,9 @@ export class ZealReader {
       const inner = parseInnerData(outer.data) as { type?: number } | null
       logType = inner?.type
       keepText = logType !== undefined && COMBAT_LOG_TYPES.has(logType)
+      // Bandolier messages ("Loading bandolier set X." / "Bandolier set swap complete.") are kept so
+      // swap durations can be measured from the trace.
+      if (!keepText && /bandolier/i.test(String((inner as { text?: string } | null)?.text ?? ''))) keepText = true
     }
     weaveTrace.record('pipe', 'raw', keepText
       ? { outerType: outer.type, json: json.length > 2000 ? json.slice(0, 2000) : json }

@@ -124,17 +124,19 @@ All sounds are synthesised via the Web Audio API — no external audio files req
 |---|---|
 | **Punch tick** | Fist attack lands in green window |
 | **Whiff** | Weave window passes without a fist attack (if Fist Sound on Miss is on) |
-| **Clip error** | Fist attack lands outside the weave window |
+| **Clip error** | A weave swing or key press that will clip (delay) the next 2H swing: weaving too late in the interval, a second weave in one interval, or weaving before a held-back 2H swing returns (cascades). Fires once per mistimed attempt |
 | **Epic** | Single hit exceeds the configured crit damage threshold |
 | **Oh snap** | Round total damage exceeds the huge-round threshold |
 | **Avatar / Savagery** | Buff gained (if Buff Sound is on) |
 | **OOR blip** | Two-tone alert while out of range during combat |
 
+**Weave Feedback Audio** (Audio tab): *Standard* keeps separate hit / miss / DW no-roll sounds; *All hit sound* plays the hit sound for every weave cue so the beat stays even; *No-roll = miss* plays the miss whiff for a DW no-roll.
+
 **Volume controls:** master, buff/proc, and epic/huge-round volumes are independently adjustable. A debounce window (default 150 ms) prevents double-firing in Hybrid mode.
 
 ### Grading & Post-Fight Summary
 
-After each fight (mob death or player death) a grade screen appears:
+Every 2H swing is one weave opportunity. A round counts only if you weaved correctly: a weave that clips the next 2H swing earns no credit, and 2H swings lost to a clip or cascade count as missed opportunities. After each fight (mob death or player death) a grade screen appears:
 
 | Grade | Rounds weaved |
 |---|---|
@@ -146,7 +148,7 @@ After each fight (mob death or player death) a grade screen appears:
 | F | < 45% |
 
 The grade screen shows:
-- Grade letter and round count (e.g. *18 / 21 rounds weaved*)
+- Grade letter and round count (e.g. *18 / 21 rounds weaved*), plus the number of weave errors (clips and mistimed presses)
 - Net DPS (all melee damage ÷ fight duration)
 - Added DPS from fist weaves alone
 - Average reaction time (mainhand land → first fist attempt, per round)
