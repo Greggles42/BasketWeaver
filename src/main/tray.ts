@@ -67,20 +67,6 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
   function buildMenu(inCombat: boolean): Menu {
     const cfg = Config
 
-    // ── Mainhand delay submenu ────────────────────────────
-    const presetItems = Object.entries(cfg.WEAPON_PRESETS).map(([name, { delay, attackType }]) =>
-      new MenuItem({
-        label:   `${name}  (${(delay / 10).toFixed(1)}s)`,
-        type:    'radio',
-        checked: cfg.BASE_WEAPON_DELAY === delay && cfg.BASE_WEAPON_NAME === name,
-        click:   () => {
-          cfg.BASE_WEAPON_DELAY    = delay
-          cfg.BASE_WEAPON_NAME     = name
-          cfg.MAINHAND_ATTACK_TYPE = attackType
-        },
-      })
-    )
-
     // ── Offhand delay submenu (16–28, every integer) ──────
     const offhandDelays = Array.from({ length: 13 }, (_, i) => 16 + i)
     const offhandLabel  = cfg.OFFHAND_WEAPON_NAME
@@ -169,7 +155,6 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
       },
       { type: 'separator' },
       // ── Weapon submenus ───────────────────────────────────
-      { label: 'Mainhand Delay',   submenu: presetItems },
       { label: offhandLabel,       submenu: offhandItems },
       { type: 'separator' },
       // ── Toggles ───────────────────────────────────────────

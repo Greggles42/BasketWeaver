@@ -479,6 +479,7 @@ export abstract class OverlayCore {
         // A mainhand hit means the player is back in range — close any open OOR period
         this.rhythm.onReturnInRange(crushTs)
         const zealRound = ev.data?.round as number | undefined
+        if (typeof ev.data?.tick === 'number') this.trackZealSwingTick(ev.data.tick)
         if (typeof zealRound === 'number') {
           // Zeal Full: the round id comes from the hand tags. A new one closes the previous round.
           this.weaveTagged = true
@@ -1115,10 +1116,6 @@ export abstract class OverlayCore {
     this.dwNoRollFlash = 1
   }
 
-  testDwRollFail(): void {
-    this.playDwNoRollCue()
-  }
-
   resetTrack(): void {
     if (this.rhythm.inCombat) this.rhythm.onCombatEnd(now())
     this.postCombatGlideUntil = 0
@@ -1236,6 +1233,40 @@ export abstract class OverlayCore {
     }
     this.hasteSegStart = t
     this.hasteSegValue = newHaste
+  }
+
+  // ── Zeal Full: exact haste from the pipe's own swing clock ──────────────
+  // Every melee message carries Zeal's GetTickCount64 (`tick`), so mainhand-round spacing is known to the
+  // millisecond. Over a clean run of N rounds, haste = baseDelay / (span / N) - 1, error ~ 16ms / N —
+  // far tighter than the rolling-median calibration, and EQ haste is a whole percent so it is rounded.
+  private zealTick = { last: 0, start: 0, n: 0 }
+  protected zealHasteLockUntil = 0
+  protected trackZealSwingTick(tick: number): void {
+    const z = this.zealTick
+    if (this.weaveBandolierActive) { z.last = 0; z.n = 0; return }   // weave-set mainhand has a different delay
+    if (z.last === 0 || tick <= z.last) { z.last = tick; z.start = tick; z.n = 0; return }
+    const dt = tick - z.last
+    if (dt < 300) return                                   // 2nd attack of the same round (double attack)
+    const baseMs = this.cfg.BASE_WEAPON_DELAY * 100
+    if (dt < baseMs / 3.25 || dt > baseMs * 1.3) { z.last = tick; z.start = tick; z.n = 0; return }   // gap / skipped swing
+    if (z.n > 0) {
+      const mean = (z.last - z.start) / z.n
+      if (Math.abs(dt - mean) / mean > 0.04) { z.start = z.last; z.n = 0 }   // haste or weapon changed: new run
+    }
+    z.last = tick; z.n++
+    if (z.n < 4) return
+    const haste = Math.max(0, Math.round((baseMs / ((tick - z.start) / z.n) - 1) * 100))
+    this.zealHasteLockUntil = now() + 8000
+    if (Math.abs(haste - this.cfg.HASTE_PCT) < 0.5) return
+    const prev = this.cfg.HASTE_PCT
+    this.trackHasteChange(haste)
+    this.cfg.HASTE_PCT = haste
+    const interval = (this.cfg.BASE_WEAPON_DELAY / 10) / (1 + haste / 100)
+    this.cfg.PUNCH_INTERVAL = interval
+    this.cfg.GOOD_WINDOW = Math.max(0.2, interval - this.rhythm.effectiveOffhandDelay) / 2
+    this.hasteCalibrated = true
+    if (this.cfg.ROGUE_MODE_ENABLED) this.backstab.onHasteChanged(haste)
+    if (Math.abs(haste - prev) >= 2) this.pushStyled('autoCal', 3000, { interval, hastePct: haste })
   }
 
   /** Time-weighted average haste% across the current (or just-ended) fight.
@@ -1452,6 +1483,9 @@ export abstract class OverlayCore {
       if (this.audioMutedRapidAttack && t > this.rapidAttackMuteUntil) this.clearRapidAttackMute()
 
       this.rhythm.update(t)
+      if (this.rhythm.calibrationEvent && t < this.zealHasteLockUntil) {
+        this.rhythm.calibrationEvent = null   // the pipe's exact swing ticks already set haste; don't let the coarse median nudge it
+      }
       if (this.rhythm.calibrationEvent) {
         const iv           = this.rhythm.calibrationEvent.interval
         const derivedHaste = Math.max(0, (this.cfg.BASE_WEAPON_DELAY / 10 / iv - 1) * 100)

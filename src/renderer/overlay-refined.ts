@@ -418,7 +418,7 @@ export class RefinedOverlay extends OverlayCore {
     ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 70, HEADER_H / 2)
     ctx.font = '500 10px "JetBrains Mono", monospace'
     ctx.fillStyle = this.hasteCalibrated ? '#ffc844' : PAL.textDim
-    ctx.fillText(`${this.displayHastePct.toFixed(0)}%`, w - 10, HEADER_H / 2)
+    ctx.fillText(`${this.cfg.HASTE_PCT.toFixed(0)}%`, w - 10, HEADER_H / 2)
     ctx.textAlign = 'left'
   }
 

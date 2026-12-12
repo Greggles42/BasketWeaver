@@ -8,6 +8,13 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-12 (final++) — cleanup + exact haste (uncommitted; prior work committed as f6b63a7)
+
+- Removed: tray "Mainhand Delay" submenu, Shift+T DW test hotkey, `AudioManager.cleanup()`/`testDwRollFail`.
+- Header haste (top right) now shows the live `HASTE_PCT` instead of the time-weighted fight average (which crawled toward the value). The weighted average is still used for leaderboard records.
+- Zeal Full exact haste: `OverlayCore.trackZealSwingTick` uses the pipe's per-swing tick (GetTickCount64) on mainhand rounds; over a clean run (>=4 rounds, same interval within 4%) haste = baseDelay / (span/N) - 1, rounded to a whole percent, sets HASTE_PCT / PUNCH_INTERVAL / GOOD_WINDOW and locks out the coarse median calibration for 8 s. Checked offline against zeal-reader.log: converges to 81% (base 30) within +-0.3%.
+- "DW no roll constantly" report was user error (wrong hotkey), no code issue.
+
 ## 2026-12-12 (final+) — M key removed
 
 - Removed the overlay's `M` audio toggle (it flipped the overlay's audio without telling main, so tray/Settings drifted and a tray "Audio" click could appear to do nothing). Audio is now changed only from Settings or the tray/jump list, always as an absolute value (`AudioManager.setEnabled`; `toggle()` deleted).

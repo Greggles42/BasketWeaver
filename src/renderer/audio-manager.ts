@@ -548,11 +548,4 @@ export class AudioManager {
     this.enabled = on
     if (this.ctx) { if (on) this.ctx.resume(); else this.ctx.suspend() }
   }
-
-  cleanup(): void {
-    if (this.ctx) {
-      this.ctx.close()
-      this.ctx = null
-    }
-  }
 }

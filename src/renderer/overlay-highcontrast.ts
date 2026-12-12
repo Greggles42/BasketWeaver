@@ -412,7 +412,7 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.textAlign = 'right'
     ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 60, 20)
     ctx.fillStyle = this.hasteCalibrated ? '#ff9f44' : HC.accent
-    ctx.fillText(`${this.displayHastePct.toFixed(0)}%`, w - 10, 20)
+    ctx.fillText(`${this.cfg.HASTE_PCT.toFixed(0)}%`, w - 10, 20)
     ctx.textAlign = 'left'
 
     this.drawInnerflameBar(27, 3)

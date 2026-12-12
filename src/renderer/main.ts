@@ -196,11 +196,6 @@ window.addEventListener('request-status', () => {
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   // Prevent browser defaults for game keys
   if (['ArrowUp', 'ArrowDown', ' ', 'Tab'].includes(e.key)) e.preventDefault()
-  // Shift+T: hidden test — simulate a DW roll failure visual+audio without combat
-  if (e.shiftKey && (e.key === 't' || e.key === 'T')) {
-    overlay.testDwRollFail()
-    return
-  }
   overlay.handleKey(e.key)
 })
 
