@@ -26,6 +26,7 @@ import { createTray, updateFightHistory, updateTopRecords } from './tray'
 import { autoUpdater } from 'electron-updater'
 import type { EncounterRecord } from '../shared/leaderboard-types'
 import { debugMonitor } from './debug-monitor'
+import { overlayFlags } from '../shared/flags'
 import { weaveTrace } from './weave-trace'
 import { SETTINGS, SETTING_KEYS, OVERLAY_SETTING_KEYS, coerceSetting } from '../shared/settings-schema'
 import { appendCappedLog, flushCappedLogs } from './capped-log'
@@ -257,14 +258,9 @@ function loadSettings(): void {
       } else if (typeof saved.ENRAGE_SOUND_ENABLED === 'boolean') {
         Config.ENRAGE_ALERT_MODE = saved.ENRAGE_SOUND_ENABLED ? 'beep' : 'off'  // migrate old boolean setting
       }
-      if (typeof saved.ENRAGE_AUDIO_DEBOUNCE_MS === 'number') Config.ENRAGE_AUDIO_DEBOUNCE_MS = saved.ENRAGE_AUDIO_DEBOUNCE_MS
-      else if (typeof saved.DEBUFF_AUDIO_DEBOUNCE_MS === 'number') {
-        // migrate old shared-debounce setting to all five per-debuff fields
-        Config.ROOT_AUDIO_DEBOUNCE_MS   = saved.DEBUFF_AUDIO_DEBOUNCE_MS
-        Config.TASH_AUDIO_DEBOUNCE_MS   = saved.DEBUFF_AUDIO_DEBOUNCE_MS
-        Config.SLOW_AUDIO_DEBOUNCE_MS   = saved.DEBUFF_AUDIO_DEBOUNCE_MS
-        Config.SNARE_AUDIO_DEBOUNCE_MS  = saved.DEBUFF_AUDIO_DEBOUNCE_MS
-        Config.ENRAGE_AUDIO_DEBOUNCE_MS = saved.DEBUFF_AUDIO_DEBOUNCE_MS
+      // Five per-debuff repeat intervals were merged into one; adopt the old Root value (all five were 3000 by default).
+      if (typeof saved.DEBUFF_AUDIO_DEBOUNCE_MS !== 'number' && typeof saved.ROOT_AUDIO_DEBOUNCE_MS === 'number') {
+        Config.DEBUFF_AUDIO_DEBOUNCE_MS = saved.ROOT_AUDIO_DEBOUNCE_MS
       }
       if (typeof saved.AUDIO_ENABLED              === 'boolean') Config.AUDIO_ENABLED              = saved.AUDIO_ENABLED
       if (typeof saved.WINDOW_PINNED              === 'boolean') Config.WINDOW_PINNED              = saved.WINDOW_PINNED
@@ -371,10 +367,12 @@ function writeSettingsNow(): void {
  *  so toggle items fake it with a "[x]"/"[ ]" prefix — this must be re-run any
  *  time one of those Config values changes so the prefix stays accurate. */
 function updateUserTasks(): void {
-  if (process.platform !== 'win32' || !app.isPackaged) return
+  if (process.platform !== 'win32') return
+  // Unpackaged (dev) runs launch electron.exe, which needs the app folder as its first argument.
+  const appArg = app.isPackaged ? '' : `"${app.getAppPath()}" `
   const task = (args: string, title: string, description: string): Electron.Task => ({
     program:     process.execPath,
-    arguments:   args,
+    arguments:   appArg + args,
     iconPath:    process.execPath,
     iconIndex:   0,
     title,
@@ -671,6 +669,11 @@ function stopAllReaders(): void {
   activeLogReader = null
   activeDamageReader = null
   activeZealReader = null
+}
+
+/** Push the overlay's on/off state (audio, buff sound, pin, rogue, dynamic weaving, offhand timer) as absolute values. */
+function sendFlags(): void {
+  win?.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
 }
 
 // COMBAT_START is emitted on nearly every swing/damage line and the overlay only needs it to start a fight or
@@ -1281,38 +1284,28 @@ function setupIPC(): void {
         break
 
       case 'AUDIO_ENABLED':
-        if (Config.AUDIO_ENABLED !== value) {
-          Config.AUDIO_ENABLED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_AUDIO)
-        }
+        Config.AUDIO_ENABLED = value as boolean
+        sendFlags()
         break
 
       case 'BUFF_SOUND_ENABLED':
-        if (Config.BUFF_SOUND_ENABLED !== value) {
-          Config.BUFF_SOUND_ENABLED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_BUFF_SOUND)
-        }
+        Config.BUFF_SOUND_ENABLED = value as boolean
+        sendFlags()
         break
 
       case 'DYNAMIC_WEAVING':
-        if (Config.DYNAMIC_WEAVING !== value) {
-          Config.DYNAMIC_WEAVING = value as boolean
-          win?.webContents.send(IPC.TOGGLE_DYNAMIC_WEAVING)
-        }
+        Config.DYNAMIC_WEAVING = value as boolean
+        sendFlags()
         break
 
       case 'SHOW_OFFHAND_TIMER':
-        if (Config.SHOW_OFFHAND_TIMER !== value) {
-          Config.SHOW_OFFHAND_TIMER = value as boolean
-          win?.webContents.send(IPC.TOGGLE_OFFHAND_TIMER)
-        }
+        Config.SHOW_OFFHAND_TIMER = value as boolean
+        sendFlags()
         break
 
       case 'WINDOW_PINNED':
-        if (Config.WINDOW_PINNED !== value) {
-          Config.WINDOW_PINNED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_PIN)
-        }
+        Config.WINDOW_PINNED = value as boolean
+        sendFlags()
         break
 
       case 'CLICK_THROUGH_ENABLED':
@@ -1370,10 +1363,8 @@ function setupIPC(): void {
         break
 
       case 'ROGUE_MODE_ENABLED':
-        if (Config.ROGUE_MODE_ENABLED !== value) {
-          Config.ROGUE_MODE_ENABLED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_ROGUE_MODE, Config.ROGUE_MODE_ENABLED)
-        }
+        Config.ROGUE_MODE_ENABLED = value as boolean
+        sendFlags()
         break
 
       case 'ROGUE_BACKSTAB_SET_NAME':
@@ -1734,22 +1725,22 @@ if (!gotLock) {
     if (argv.includes('--reset-window-position'))    resetWindowPosition()
     if (argv.includes('--toggle-buff-sound')) {
       Config.BUFF_SOUND_ENABLED = !Config.BUFF_SOUND_ENABLED
-      win?.webContents.send(IPC.TOGGLE_BUFF_SOUND)
+      sendFlags()
       saveSettings()
     }
     if (argv.includes('--toggle-window-pin')) {
       Config.WINDOW_PINNED = !Config.WINDOW_PINNED
-      win?.webContents.send(IPC.TOGGLE_PIN)
+      sendFlags()
       saveSettings()
     }
     if (argv.includes('--toggle-rogue-mode')) {
       Config.ROGUE_MODE_ENABLED = !Config.ROGUE_MODE_ENABLED
-      win?.webContents.send(IPC.TOGGLE_ROGUE_MODE, Config.ROGUE_MODE_ENABLED)
+      sendFlags()
       saveSettings()
     }
     if (argv.includes('--toggle-audio')) {
       Config.AUDIO_ENABLED = !Config.AUDIO_ENABLED
-      win?.webContents.send(IPC.TOGGLE_AUDIO)
+      sendFlags()
       saveSettings()
     }
     if (argv.includes('--quit'))                     app.quit()
@@ -1803,16 +1794,8 @@ app.whenReady().then(async () => {
     // All plain schema settings in one message (replaces ~25 per-setting sends); the overlay starts from defaults.
     win!.webContents.send(IPC.CONFIG_PATCH, overlayPatch())
     win!.webContents.send(IPC.SET_TARGET_POSITION, Config.TARGET_POSITION_PCT)
-    // The overlay's AudioManager starts with sound ON; make it match the saved setting (it used to be skipped,
-    // so Settings could show "Audio Enabled" off while sounds played, and ticking it then muted everything).
-    if (!Config.AUDIO_ENABLED)      win!.webContents.send(IPC.TOGGLE_AUDIO)
-    if (!Config.BUFF_SOUND_ENABLED) win!.webContents.send(IPC.TOGGLE_BUFF_SOUND)
-    // The renderer's Config starts at the ROGUE_MODE_ENABLED default (false) —
-    // it only ever learns otherwise via this TOGGLE_ROGUE_MODE sync, so a fresh
-    // window load with Rogue Mode persisted ON needs it pushed explicitly here.
-    win!.webContents.send(IPC.TOGGLE_ROGUE_MODE, Config.ROGUE_MODE_ENABLED)
-    if (!Config.DYNAMIC_WEAVING)    win!.webContents.send(IPC.TOGGLE_DYNAMIC_WEAVING)
-    if (!Config.SHOW_OFFHAND_TIMER) win!.webContents.send(IPC.TOGGLE_OFFHAND_TIMER)
+    // On/off state as absolute values: the overlay starts from defaults (sound on, pinned, rogue off ...).
+    sendFlags()
 
     // Sync audio volumes and thresholds to renderer
     win!.webContents.send(IPC.SET_VOLUMES, {
@@ -1822,8 +1805,6 @@ app.whenReady().then(async () => {
       wu:         Config.VOLUME_WU,
       debounceMs: Config.AUDIO_DEBOUNCE_MS,
     })
-    // Sync pinned state
-    if (!Config.WINDOW_PINNED) win!.webContents.send(IPC.TOGGLE_PIN)
     // Sync click-through state
     if (Config.CLICK_THROUGH_ENABLED) win!.webContents.send(IPC.SET_CLICK_THROUGH, true)
     win!.webContents.send(IPC.WEAVE_TRACE_STATE, weaveTrace.active)   // overlay reloads (style switch) keep recording

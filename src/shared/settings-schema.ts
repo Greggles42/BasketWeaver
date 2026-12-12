@@ -60,11 +60,7 @@ export const SETTINGS: Record<string, SettingDef> = {
   SLOW_ALERT_MODE:          en(true, ALERT, ALL),
   SNARE_ALERT_MODE:         en(true, ALERT, ALL),
   ENRAGE_ALERT_MODE:        en(true, ['off', 'voice', 'beep'], ALL),
-  ROOT_AUDIO_DEBOUNCE_MS:   num(true, 0, 60000, ALL),
-  TASH_AUDIO_DEBOUNCE_MS:   num(true, 0, 60000, ALL),
-  SLOW_AUDIO_DEBOUNCE_MS:   num(true, 0, 60000, ALL),
-  SNARE_AUDIO_DEBOUNCE_MS:  num(true, 0, 60000, ALL),
-  ENRAGE_AUDIO_DEBOUNCE_MS: num(true, 0, 60000, ALL),
+  DEBUFF_AUDIO_DEBOUNCE_MS: num(true, 0, 60000, ALL),
   // ── Rogue ─────────────────────────────────────────────────
   ROGUE_BACKSTAB_WINDOW_MS: num(true, 100, 800),
   // ── Main-process only (persisted, no overlay copy needed) ─

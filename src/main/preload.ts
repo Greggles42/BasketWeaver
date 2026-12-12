@@ -5,6 +5,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC, type GameEvent, type HitRecord } from '../shared/events'
+import type { OverlayFlags } from '../shared/flags'
 import type { DebugEntryInput } from '../shared/debug-monitor-types'
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -18,8 +19,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onCharacterDetected: (cb: (name: string) => void) =>
     ipcRenderer.on(IPC.CHARACTER_DETECTED, (_e, name: string) => cb(name)),
 
-  onToggleAudio: (cb: () => void) =>
-    ipcRenderer.on(IPC.TOGGLE_AUDIO, () => cb()),
+  onApplyFlags: (cb: (f: OverlayFlags) => void) =>
+    ipcRenderer.on(IPC.APPLY_FLAGS, (_e, f: OverlayFlags) => cb(f)),
 
   onSetTargetPosition: (cb: (pct: number) => void) =>
     ipcRenderer.on(IPC.SET_TARGET_POSITION, (_e, pct: number) => cb(pct)),
@@ -27,26 +28,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onResetTrack: (cb: () => void) =>
     ipcRenderer.on(IPC.RESET_TRACK, () => cb()),
 
-  onToggleDynamicWeaving: (cb: () => void) =>
-    ipcRenderer.on(IPC.TOGGLE_DYNAMIC_WEAVING, () => cb()),
-
-  onToggleOffhandTimer: (cb: () => void) =>
-    ipcRenderer.on(IPC.TOGGLE_OFFHAND_TIMER, () => cb()),
-
-  onTogglePin: (cb: () => void) =>
-    ipcRenderer.on(IPC.TOGGLE_PIN, () => cb()),
-
   onSetClickThrough: (cb: (enabled: boolean) => void) =>
     ipcRenderer.on(IPC.SET_CLICK_THROUGH, (_e, enabled: boolean) => cb(enabled)),
 
   onClearBuffs: (cb: () => void) =>
     ipcRenderer.on(IPC.CLEAR_BUFFS, () => cb()),
-
-  onToggleBuffSound: (cb: () => void) =>
-    ipcRenderer.on(IPC.TOGGLE_BUFF_SOUND, () => cb()),
-
-  onToggleRogueMode: (cb: (enabled: boolean) => void) =>
-    ipcRenderer.on(IPC.TOGGLE_ROGUE_MODE, (_e, enabled: boolean) => cb(enabled)),
 
   onSetOffhandDelay: (cb: (delay: number, name: string) => void) =>
     ipcRenderer.on(IPC.SET_OFFHAND_DELAY, (_e, data: { delay: number; name: string }) => cb(data.delay, data.name)),

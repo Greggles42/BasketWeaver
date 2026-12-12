@@ -542,14 +542,11 @@ export class AudioManager {
     }
   }
 
-  toggle(): boolean {
-    this.enabled = !this.enabled
-    if (!this.enabled && this.ctx) {
-      this.ctx.suspend()
-    } else if (this.enabled && this.ctx) {
-      this.ctx.resume()
-    }
-    return this.enabled
+  /** Absolute on/off (the main process owns the setting); also suspends/resumes the audio context. */
+  setEnabled(on: boolean): void {
+    if (this.enabled === on) return
+    this.enabled = on
+    if (this.ctx) { if (on) this.ctx.resume(); else this.ctx.suspend() }
   }
 
   cleanup(): void {

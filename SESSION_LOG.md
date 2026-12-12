@@ -8,6 +8,24 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-12 (final+) — M key removed
+
+- Removed the overlay's `M` audio toggle (it flipped the overlay's audio without telling main, so tray/Settings drifted and a tray "Audio" click could appear to do nothing). Audio is now changed only from Settings or the tray/jump list, always as an absolute value (`AudioManager.setEnabled`; `toggle()` deleted).
+
+## 2026-12-12 (final) — absolute on/off flags
+
+- Six relative `TOGGLE_*` IPC channels (audio, buff sound, pin, rogue, dynamic weaving, offhand timer) replaced by one `APPLY_FLAGS` carrying absolute values (`src/shared/flags.ts`, `sendFlags()` in main, `onApplyFlags` in the overlay, `AudioManager.setEnabled`). Settings, tray, jump-list args and the startup sync all use it, so the overlay can't drift from the saved state.
+- Known gap: the overlay's own `M` key still toggles audio locally without telling main (tray/Settings checkboxes go stale until next change).
+- Weapons "single source" deliberately NOT done: the weapon keys in settings.json are the fallback used before a character is identified (Log mode start-up), so removing them would start with default weapons. Per-character file stays authoritative once a character is known.
+- Uncommitted: debuff interval merge, Tracking tab reorder, APPLY_FLAGS.
+
+## 2026-12-12 (late night) — committed 46669e1; debuff interval merged, Tracking tab reordered
+
+- Committed the streamlining work locally (46669e1, not pushed).
+- Five per-debuff repeat intervals -> one `DEBUFF_AUDIO_DEBOUNCE_MS` ("Repeat interval (ms)" on the Debuffs tab); an old saved `ROOT_AUDIO_DEBOUNCE_MS` is adopted on first load.
+- Tracking tab order is now Tracking Source (+ Select Log File row) -> Weapon & Timing -> Weave Key -> Monk/Weave detection -> Leaderboard -> Ignored -> Rogue -> Quick Actions (last). Pure reorder, no ids changed.
+- Still open: weapons single source of truth, absolute-value toggle channels, `fs.watch` auto-detect.
+
 ## 2026-12-12 (night) — small Phase 2 follow-ups
 
 - Wu/debuffs in Zeal Full confirmed working by the user. Schema `modes` for Wu + debuff keys now `ALL`. `rgbaHex()` (memoised hex->rgb) shared in overlay-anim; banner word-wrap cached per (font,width,text) in both overlays.

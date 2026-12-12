@@ -17,16 +17,11 @@ declare global {
       onGameEvent:        (cb: (ev: GameEvent) => void) => void
       onLogSelected:      (cb: (path: string) => void) => void
       onCharacterDetected: (cb: (name: string) => void) => void
-      onToggleAudio:        (cb: () => void) => void
+      onApplyFlags:           (cb: (f: import('../shared/flags').OverlayFlags) => void) => void
       onSetTargetPosition:    (cb: (pct: number) => void) => void
       onResetTrack:           (cb: () => void) => void
-      onToggleDynamicWeaving:   (cb: () => void) => void
-      onToggleOffhandTimer:     (cb: () => void) => void
-      onTogglePin:              (cb: () => void) => void
       onSetClickThrough:        (cb: (enabled: boolean) => void) => void
       onClearBuffs:             (cb: () => void) => void
-      onToggleBuffSound:        (cb: () => void) => void
-      onToggleRogueMode:        (cb: (enabled: boolean) => void) => void
       onSetOffhandDelay:      (cb: (delay: number, name: string) => void) => void
       onSetVolumes:           (cb: (master: number, proc: number, epic: number, wu: number, debounceMs: number) => void) => void
       sendFightHistory:       (fights: { label: string, full: string }[]) => void
@@ -94,11 +89,6 @@ window.electronAPI.onCharacterDetected(name => {
   overlay.charName = name
 })
 
-window.electronAPI.onToggleAudio(() => {
-  // Audio toggle is handled internally by AudioManager; trigger via key handler
-  overlay.handleKey('m')
-})
-
 window.electronAPI.onSetTargetPosition((pct: number) => {
   overlay.applyTargetPosition(pct)
 })
@@ -107,8 +97,6 @@ window.electronAPI.onResetTrack(() => {
   overlay.resetTrack()
 })
 
-window.electronAPI.onToggleDynamicWeaving(() => overlay.toggleDynamicWeaving())
-window.electronAPI.onToggleOffhandTimer(() => overlay.toggleOffhandTimer())
 // ── Buff sounds — preload wav files ──────────────────────────
 const audio = overlay.audio
 audio.loadFile('avatar',   './sounds/avatar.wav',   0.6)
@@ -130,21 +118,20 @@ window.electronAPI.onClearBuffs(() => {
   overlay.savageryActive = false
 })
 
-window.electronAPI.onToggleBuffSound(() => {
-  audio.buffSoundEnabled = !audio.buffSoundEnabled
-})
-
-window.electronAPI.onToggleRogueMode((enabled) => {
-  Config.ROGUE_MODE_ENABLED = enabled
-  overlay.resetRogueMode()
-})
-
-window.electronAPI.onTogglePin(() => {
-  overlay.pinned = !overlay.pinned
-  if (overlay.pinned) {
-    window.electronAPI.releaseMouse()
-  } else {
-    window.electronAPI.captureMouse()
+// Absolute on/off state from the main process (tray, Settings, startup sync) — never a relative toggle.
+window.electronAPI.onApplyFlags((f) => {
+  audio.setEnabled(f.audio)
+  audio.buffSoundEnabled = f.buffSound
+  Config.DYNAMIC_WEAVING = f.dynamicWeaving
+  Config.SHOW_OFFHAND_TIMER = f.offhandTimer
+  if (Config.ROGUE_MODE_ENABLED !== f.rogue) {
+    Config.ROGUE_MODE_ENABLED = f.rogue
+    overlay.resetRogueMode()
+  }
+  if (overlay.pinned !== f.pinned) {
+    overlay.pinned = f.pinned
+    if (overlay.pinned) window.electronAPI.releaseMouse()
+    else window.electronAPI.captureMouse()
   }
 })
 

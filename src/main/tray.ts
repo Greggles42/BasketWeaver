@@ -7,6 +7,7 @@ import { Tray, Menu, MenuItem, nativeImage, BrowserWindow, ipcMain, clipboard, a
 import * as path from 'path'
 import { IPC, type HitRecord } from '../shared/events'
 import { Config } from '../shared/config'
+import { overlayFlags } from '../shared/flags'
 
 
 let recentFights: { label: string, full: string }[] = []
@@ -114,7 +115,7 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
         checked: Config.BUFF_SOUND_ENABLED,
         click:   () => {
           Config.BUFF_SOUND_ENABLED = !Config.BUFF_SOUND_ENABLED
-          win.webContents.send(IPC.TOGGLE_BUFF_SOUND)
+          win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
           onSave()
         },
       },
@@ -125,7 +126,7 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
         checked: Config.WINDOW_PINNED,
         click:   () => {
           Config.WINDOW_PINNED = !Config.WINDOW_PINNED
-          win.webContents.send(IPC.TOGGLE_PIN)
+          win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
           onSave()
         },
       },
@@ -135,7 +136,7 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
         checked: Config.ROGUE_MODE_ENABLED,
         click:   () => {
           Config.ROGUE_MODE_ENABLED = !Config.ROGUE_MODE_ENABLED
-          win.webContents.send(IPC.TOGGLE_ROGUE_MODE, Config.ROGUE_MODE_ENABLED)
+          win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
           onSave()
         },
       },
@@ -178,7 +179,7 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
         checked: Config.AUDIO_ENABLED,
         click:   () => {
           Config.AUDIO_ENABLED = !Config.AUDIO_ENABLED
-          win.webContents.send(IPC.TOGGLE_AUDIO)
+          win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
           onSave()
         },
       },

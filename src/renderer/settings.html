@@ -478,18 +478,6 @@
 
     <div class="tab-panel active" data-tab="tracking">
 
-    <!-- ── Quick Actions ──────────────────────────────── -->
-    <div class="section">
-      <div class="section-title">Quick Actions</div>
-      <div class="row" style="flex-wrap:wrap;gap:8px;min-height:auto">
-        <button class="btn-learn-key" id="btnSelectLog" data-tip="Manually choose which EverQuest log file to track.">Select Log File…</button>
-        <button class="btn-learn-key" id="btnResetTrack" data-tip="Hard-reset the combat track — clears the current fight's timing/damage state.">Reset Track</button>
-        <button class="btn-learn-key" id="btnClearBuffs" data-tip="Clear the Avatar/Savagery buff-uptime tracking for the current fight.">Clear Buffs (AVT/SAV)</button>
-        <button class="btn-learn-key" id="btnResetWindowPosition" data-tip="Move the overlay window back to its default screen position.">Reset Window Position</button>
-        <button class="btn-learn-key" id="btnOpenLeaderboard" data-tip="Open the community leaderboard window.">Open Leaderboard…</button>
-      </div>
-    </div>
-
     <!-- ── Tracking Source ───────────────────────────── -->
     <div class="section">
       <div class="section-title">Tracking Source</div>
@@ -503,6 +491,10 @@
         </div>
       </div>
       <div class="row" style="min-height:0;margin-top:-2px"><span id="trackingModeHelp" class="hint" style="margin-left:0"></span></div>
+      <div class="row" data-tip="Choose the EverQuest log file. Log and Hybrid modes read swings and damage from it; Zeal Full reads it only for debuff alerts and Master Wu (normally found automatically).">
+        <label>Log file</label>
+        <button class="btn-learn-key" id="btnSelectLog">Select Log File…</button>
+      </div>
       <div class="row" id="zealStatusRow" style="display:none" data-tip="Confirms the Zeal pipe is connected and actually delivering your swing hit/miss data — useful for troubleshooting a player whose hybrid-mode tracking looks stuck.">
         <label>Zeal Pipe Status</label>
         <span id="zealStatusDot" style="width:9px;height:9px;border-radius:50%;display:inline-block;background:#666;flex-shrink:0"></span>
@@ -515,46 +507,6 @@
       <div class="checkbox-grid" style="margin-top:6px">
         <label style="grid-column: 1 / -1; white-space: nowrap" data-modes="log,hybrid" data-tip="Automatically switch to the most recently updated EQ log file in your log directory when multiple characters are active."><input type="checkbox" id="autoDetectLog" /> Auto-detect Active Log (monitor log directory)</label>
       </div>
-    </div>
-
-    <!-- ── Monk / Weave Combat Detection ──────────────── -->
-    <div class="section">
-      <div class="section-title">Monk / Weave Combat Detection</div>
-
-      <div class="checkbox-grid">
-        <label data-tip="Automatically adjusts the weave window timing based on your observed hit patterns."><input type="checkbox" id="dynamicWeaving" /> Dynamic Weaving</label>
-        <label data-tip="Infer dual-wield roll results from log patterns when Zeal is not running."><input type="checkbox" id="inferredDwChecks" /> Inferred DW Checks</label>
-        <label data-modes="log,hybrid" data-tip="Treat offhand hits as the same attack type as mainhand for timing purposes (e.g. both appear as crush)."><input type="checkbox" id="offhandCrush" /> Offhand Uses Same Damage Verb as Mainhand</label>
-        <label data-tip="Monk: flag Triple Attack and Quadruple Attack procs with a small icon under the haste% readout when 3 or 4 mainhand crush hits land within 100ms of each other. Ripostes and offhand/dual-wield hits are excluded."><input type="checkbox" id="tripleAttackDetection" /> Triple/Quadruple Attack Detection</label>
-        <label data-tip="Pop the green/cyan weave-window box into shards when a weave lands while the window is on target. Works in both standard and dynamic weaving."><input type="checkbox" id="weaveExplode" /> Weave Window Explode Animation</label>
-      </div>
-    </div>
-
-    <!-- ── Weave Key Monitoring ─────────────────────────── -->
-    <div class="section">
-      <div class="section-title">Weave Key</div>
-
-      <div class="row" data-tip="Turns on weave key monitoring. While on, Basketweaver watches your weave key (even when EverQuest has focus) and grades your weaving from when you press it, not only from the swings in the combat log. A press inside the weave window counts as a weaved round even if the game's dual-wield check failed and no weave swing followed. The key press also drives the 'DW no roll' notice: if you press the key shortly after a mainhand swing and no weave swing follows, you are told the dual-wield roll failed. Requires a weave key below.">
-        <label><input type="checkbox" id="keystrokeGrading" /> Weave Key Monitoring</label>
-      </div>
-
-      <div class="row" data-tip="Pick the one key you press to weave. While you are in combat Basketweaver watches for it (even when EverQuest has focus). If you press it inside the weave window and no weave swing follows, you get a 'DW no roll' notice: you timed it right, but the game's dual-wield check failed. This is only a secondary check and does not change your grade.">
-        <label>Weave Key</label>
-        <span id="weaveKeyDisplay" class="hint" style="min-width:90px">Not set</span>
-        <button class="btn-learn-key" id="btnLearnWeaveKey">Select Key</button>
-        <button class="btn-learn-key" id="btnClearWeaveKey" style="margin-left:6px">Clear</button>
-      </div>
-
-      <div class="row" data-tip="What happens when a weave key press gets no weave swing (the game's dual-wield check didn't roll). On: soft chirp plus the 'DW no roll' text. Hit sound: the weave-hit punch sound plus text. Miss sound: the weave-miss whiff plus text. Off: no notification at all.">
-        <label>DW No-Roll Notice</label>
-        <div class="radio-group" id="dwNoRollMode">
-          <label><input type="radio" name="dwNoRoll" value="on" /> On</label>
-          <label><input type="radio" name="dwNoRoll" value="off" /> Off</label>
-          <label><input type="radio" name="dwNoRoll" value="hit" /> Hit sound</label>
-          <label><input type="radio" name="dwNoRoll" value="miss" /> Miss sound</label>
-        </div>
-      </div>
-
     </div>
 
     <!-- ── Weapon & Timing ───────────────────────────── -->
@@ -604,6 +556,46 @@
         <input type="number" id="characterLevel" min="1" max="65" step="1" style="width:80px" />
       </div>
 
+    </div>
+
+    <!-- ── Weave Key Monitoring ─────────────────────────── -->
+    <div class="section">
+      <div class="section-title">Weave Key</div>
+
+      <div class="row" data-tip="Turns on weave key monitoring. While on, Basketweaver watches your weave key (even when EverQuest has focus) and grades your weaving from when you press it, not only from the swings in the combat log. A press inside the weave window counts as a weaved round even if the game's dual-wield check failed and no weave swing followed. The key press also drives the 'DW no roll' notice: if you press the key shortly after a mainhand swing and no weave swing follows, you are told the dual-wield roll failed. Requires a weave key below.">
+        <label><input type="checkbox" id="keystrokeGrading" /> Weave Key Monitoring</label>
+      </div>
+
+      <div class="row" data-tip="Pick the one key you press to weave. While you are in combat Basketweaver watches for it (even when EverQuest has focus). If you press it inside the weave window and no weave swing follows, you get a 'DW no roll' notice: you timed it right, but the game's dual-wield check failed. This is only a secondary check and does not change your grade.">
+        <label>Weave Key</label>
+        <span id="weaveKeyDisplay" class="hint" style="min-width:90px">Not set</span>
+        <button class="btn-learn-key" id="btnLearnWeaveKey">Select Key</button>
+        <button class="btn-learn-key" id="btnClearWeaveKey" style="margin-left:6px">Clear</button>
+      </div>
+
+      <div class="row" data-tip="What happens when a weave key press gets no weave swing (the game's dual-wield check didn't roll). On: soft chirp plus the 'DW no roll' text. Hit sound: the weave-hit punch sound plus text. Miss sound: the weave-miss whiff plus text. Off: no notification at all.">
+        <label>DW No-Roll Notice</label>
+        <div class="radio-group" id="dwNoRollMode">
+          <label><input type="radio" name="dwNoRoll" value="on" /> On</label>
+          <label><input type="radio" name="dwNoRoll" value="off" /> Off</label>
+          <label><input type="radio" name="dwNoRoll" value="hit" /> Hit sound</label>
+          <label><input type="radio" name="dwNoRoll" value="miss" /> Miss sound</label>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ── Monk / Weave Combat Detection ──────────────── -->
+    <div class="section">
+      <div class="section-title">Monk / Weave Combat Detection</div>
+
+      <div class="checkbox-grid">
+        <label data-tip="Automatically adjusts the weave window timing based on your observed hit patterns."><input type="checkbox" id="dynamicWeaving" /> Dynamic Weaving</label>
+        <label data-tip="Infer dual-wield roll results from log patterns when Zeal is not running."><input type="checkbox" id="inferredDwChecks" /> Inferred DW Checks</label>
+        <label data-modes="log,hybrid" data-tip="Treat offhand hits as the same attack type as mainhand for timing purposes (e.g. both appear as crush)."><input type="checkbox" id="offhandCrush" /> Offhand Uses Same Damage Verb as Mainhand</label>
+        <label data-tip="Monk: flag Triple Attack and Quadruple Attack procs with a small icon under the haste% readout when 3 or 4 mainhand crush hits land within 100ms of each other. Ripostes and offhand/dual-wield hits are excluded."><input type="checkbox" id="tripleAttackDetection" /> Triple/Quadruple Attack Detection</label>
+        <label data-tip="Pop the green/cyan weave-window box into shards when a weave lands while the window is on target. Works in both standard and dynamic weaving."><input type="checkbox" id="weaveExplode" /> Weave Window Explode Animation</label>
+      </div>
     </div>
 
     <!-- ── Leaderboard ──────────────────────────────────── -->
@@ -660,6 +652,17 @@
           <label><input type="radio" name="hastenedStealth" value="2" /> Rank 2</label>
           <label><input type="radio" name="hastenedStealth" value="3" /> Rank 3</label>
         </div>
+      </div>
+    </div>
+
+    <!-- ── Quick Actions ──────────────────────────────── -->
+    <div class="section">
+      <div class="section-title">Quick Actions</div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;min-height:auto">
+        <button class="btn-learn-key" id="btnResetTrack" data-tip="Hard-reset the combat track — clears the current fight's timing/damage state.">Reset Track</button>
+        <button class="btn-learn-key" id="btnClearBuffs" data-tip="Clear the Avatar/Savagery buff-uptime tracking for the current fight.">Clear Buffs (AVT/SAV)</button>
+        <button class="btn-learn-key" id="btnResetWindowPosition" data-tip="Move the overlay window back to its default screen position.">Reset Window Position</button>
+        <button class="btn-learn-key" id="btnOpenLeaderboard" data-tip="Open the community leaderboard window.">Open Leaderboard…</button>
       </div>
     </div>
 
@@ -887,7 +890,6 @@
           <option value="voice">Voiced</option>
           <option value="off">Off</option>
         </select>
-        <input type="number" id="rootAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" title="Minimum ms between repeats of this sound. Resets when the target dies or combat ends." />
       </div>
       <div class="row" data-tip="Banner + sound when your current target lands a Tash-line resist debuff.">
         <label for="tashAlertMode">Tash</label>
@@ -895,7 +897,6 @@
           <option value="voice">Voiced</option>
           <option value="off">Off</option>
         </select>
-        <input type="number" id="tashAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" title="Minimum ms between repeats of this sound. Resets when the target dies or combat ends." />
       </div>
       <div class="row" data-tip="Banner + sound when your current target is slowed.">
         <label for="slowAlertMode">Slow</label>
@@ -903,7 +904,6 @@
           <option value="voice">Voiced</option>
           <option value="off">Off</option>
         </select>
-        <input type="number" id="slowAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" title="Minimum ms between repeats of this sound. Resets when the target dies or combat ends." />
       </div>
       <div class="row" data-tip="Banner + sound when your current target is snared.">
         <label for="snareAlertMode">Snare</label>
@@ -911,7 +911,6 @@
           <option value="voice">Voiced</option>
           <option value="off">Off</option>
         </select>
-        <input type="number" id="snareAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" title="Minimum ms between repeats of this sound. Resets when the target dies or combat ends." />
       </div>
       <div class="row" data-tip="Banner + sound when your current target becomes enraged. Voiced plays a spoken callout; Alarm plays the original beep warning.">
         <label for="enrageAlertMode">Enraged</label>
@@ -920,10 +919,10 @@
           <option value="beep">Alarm</option>
           <option value="off">Off</option>
         </select>
-        <input type="number" id="enrageAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" title="Minimum ms between repeats of this sound. Resets when the target dies or combat ends." />
       </div>
-      <div class="row" style="margin-top:2px">
-        <span class="hint">Debounce = minimum ms between repeats of each alert's sound (0=off). Resets on target death / combat end.</span>
+      <div class="row" data-tip="Minimum time between repeats of the same alert sound (0 = no limit). Resets when the target dies or combat ends.">
+        <label for="debuffAudioDebounceMs">Repeat interval (ms)</label>
+        <input type="number" id="debuffAudioDebounceMs" min="0" max="30000" step="250" style="width:70px" />
       </div>
     </div>
 

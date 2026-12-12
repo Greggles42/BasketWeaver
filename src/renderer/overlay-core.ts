@@ -960,8 +960,8 @@ export abstract class OverlayCore {
           this.lastEnrageAlertMob = key
           this.lastEnrageAlertTs  = now()
           this.banners.push(new Banner('⚠ ENRAGED', '#ff4444', 4000))
-          if (this.cfg.ENRAGE_ALERT_MODE === 'voice') this.audio.playFileSoundDebounced('enraged', this.cfg.ENRAGE_AUDIO_DEBOUNCE_MS, true)
-          else if (this.cfg.ENRAGE_ALERT_MODE === 'beep') this.audio.playForceDebounced('enrage', this.cfg.ENRAGE_AUDIO_DEBOUNCE_MS)
+          if (this.cfg.ENRAGE_ALERT_MODE === 'voice') this.audio.playFileSoundDebounced('enraged', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
+          else if (this.cfg.ENRAGE_ALERT_MODE === 'beep') this.audio.playForceDebounced('enrage', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS)
         }
         break
       }
@@ -978,7 +978,7 @@ export abstract class OverlayCore {
           this.lastRootAlertMob = key
           this.lastRootAlertTs  = now()
           this.banners.push(new Banner('🌿 ROOTED', '#8bc34a', 4000))
-          this.audio.playFileSoundDebounced('rooted', this.cfg.ROOT_AUDIO_DEBOUNCE_MS, true)
+          this.audio.playFileSoundDebounced('rooted', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
         }
         break
       }
@@ -995,7 +995,7 @@ export abstract class OverlayCore {
           this.lastTashAlertMob = key
           this.lastTashAlertTs  = now()
           this.banners.push(new Banner('🔮 TASHED', '#b388ff', 4000))
-          this.audio.playFileSoundDebounced('tashed', this.cfg.TASH_AUDIO_DEBOUNCE_MS, true)
+          this.audio.playFileSoundDebounced('tashed', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
         }
         break
       }
@@ -1012,7 +1012,7 @@ export abstract class OverlayCore {
           this.lastSlowAlertMob = key
           this.lastSlowAlertTs  = now()
           this.banners.push(new Banner('🐌 SLOWED', '#42a5f5', 4000))
-          this.audio.playFileSoundDebounced('slowed', this.cfg.SLOW_AUDIO_DEBOUNCE_MS, true)
+          this.audio.playFileSoundDebounced('slowed', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
         }
         break
       }
@@ -1029,7 +1029,7 @@ export abstract class OverlayCore {
           this.lastSnareAlertMob = key
           this.lastSnareAlertTs  = now()
           this.banners.push(new Banner('🕸 SNARED', '#26a69a', 4000))
-          this.audio.playFileSoundDebounced('snared', this.cfg.SNARE_AUDIO_DEBOUNCE_MS, true)
+          this.audio.playFileSoundDebounced('snared', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
         }
         break
       }
@@ -1040,7 +1040,6 @@ export abstract class OverlayCore {
     switch (key) {
       case 'Escape': window.electronAPI?.quit(); break
       case ' ': this.gradeScreen?.dismiss(); break
-      case 'm': case 'M': this.audio.toggle(); break
       case 'ArrowUp':   this.rhythm.adjustInterval(+0.25); break
       case 'ArrowDown': this.rhythm.adjustInterval(-0.25); break
       case 'r': case 'R': this.resetTrack(); break
@@ -1344,8 +1343,6 @@ export abstract class OverlayCore {
   }
 
   toggleFistMissSound(): void { this.cfg.FIST_SOUND_ON_MISS = !this.cfg.FIST_SOUND_ON_MISS }
-  toggleDynamicWeaving(): void { this.cfg.DYNAMIC_WEAVING = !this.cfg.DYNAMIC_WEAVING }
-  toggleOffhandTimer(): void { this.cfg.SHOW_OFFHAND_TIMER = !this.cfg.SHOW_OFFHAND_TIMER }
 
   /** Dynamic Weave Windows — update offhand delay and immediately recalculate
    *  the safe weave window width (visual + scoring) using the post-haste value. */

@@ -94,11 +94,7 @@ export const Config = {
   ENRAGE_ALERT_MODE: 'beep' as 'off' | 'voice' | 'beep',
   // Minimum ms between repeats of each debuff alert's sound. Resets when
   // the target dies or combat ends, so the next fight's first alert always plays.
-  ROOT_AUDIO_DEBOUNCE_MS:   3000,
-  TASH_AUDIO_DEBOUNCE_MS:   3000,
-  SLOW_AUDIO_DEBOUNCE_MS:   3000,
-  SNARE_AUDIO_DEBOUNCE_MS:  3000,
-  ENRAGE_AUDIO_DEBOUNCE_MS: 3000,
+  DEBUFF_AUDIO_DEBOUNCE_MS: 3000,   // min ms between repeats of any debuff/enrage alert sound
   AUDIO_ENABLED:      true,
   WINDOW_PINNED:      true,
   // Only takes effect while WINDOW_PINNED is also true — see onSetClickThrough in main.ts.

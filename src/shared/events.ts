@@ -56,18 +56,13 @@ export const IPC = {
   GAME_EVENT:        'game-event',         // main → renderer: GameEvent
   LOG_SELECTED:      'log-selected',       // main → renderer: string (path)
   QUIT:              'quit',               // tray → main
-  TOGGLE_AUDIO:          'toggle-audio',          // tray → renderer
   SET_TARGET_POSITION:  'set-target-position',  // tray → renderer: number (pct)
   REQUEST_STATUS:    'request-status',     // tray → renderer
   STATUS_REPLY:      'status-reply',       // renderer → main: { inCombat }
   RESET_TRACK:            'reset-track',             // tray → renderer: hard reset engine state
-  TOGGLE_DYNAMIC_WEAVING:   'toggle-dynamic-weaving',   // tray → renderer
-  TOGGLE_OFFHAND_TIMER:     'toggle-offhand-timer',      // tray → renderer
-  TOGGLE_PIN:             'toggle-pin',               // tray → renderer
   SET_CLICK_THROUGH:      'set-click-through',        // settings → renderer: boolean (only takes effect while pinned)
+  APPLY_FLAGS:            'apply-flags',              // main → renderer: OverlayFlags (absolute on/off state)
   CLEAR_BUFFS:            'clear-buffs',              // tray → renderer
-  TOGGLE_BUFF_SOUND:      'toggle-buff-sound',        // tray → renderer
-  TOGGLE_ROGUE_MODE:      'toggle-rogue-mode',        // tray/settings → renderer: Rogue Mode enabled/disabled
   FIGHT_HISTORY_UPDATE:   'fight-history-update',    // renderer → main: { label: string, full: string }[]
   SET_OFFHAND_DELAY:      'set-offhand-delay',        // tray → renderer: { delay: number, name: string }
   CAPTURE_MOUSE:          'capture-mouse',             // renderer → main: stop ignoring mouse events

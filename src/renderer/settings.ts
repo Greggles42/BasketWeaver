@@ -1054,11 +1054,7 @@ async function init(): Promise<void> {
   setupSelect('snareAlertMode',  'SNARE_ALERT_MODE',  (s.SNARE_ALERT_MODE  as string) ?? 'voice')
   setupSelect('enrageAlertMode', 'ENRAGE_ALERT_MODE', (s.ENRAGE_ALERT_MODE as string) ?? 'beep')
 
-  setupDebounceInput('rootAudioDebounceMs',   'ROOT_AUDIO_DEBOUNCE_MS',   s.ROOT_AUDIO_DEBOUNCE_MS)
-  setupDebounceInput('tashAudioDebounceMs',   'TASH_AUDIO_DEBOUNCE_MS',   s.TASH_AUDIO_DEBOUNCE_MS)
-  setupDebounceInput('slowAudioDebounceMs',   'SLOW_AUDIO_DEBOUNCE_MS',   s.SLOW_AUDIO_DEBOUNCE_MS)
-  setupDebounceInput('snareAudioDebounceMs',  'SNARE_AUDIO_DEBOUNCE_MS',  s.SNARE_AUDIO_DEBOUNCE_MS)
-  setupDebounceInput('enrageAudioDebounceMs', 'ENRAGE_AUDIO_DEBOUNCE_MS', s.ENRAGE_AUDIO_DEBOUNCE_MS)
+  setupDebounceInput('debuffAudioDebounceMs', 'DEBUFF_AUDIO_DEBOUNCE_MS', s.DEBUFF_AUDIO_DEBOUNCE_MS)
   setupToggle('fistMissSound',      'FIST_SOUND_ON_MISS',  s.FIST_SOUND_ON_MISS as boolean)
   setupToggle('dynamicWeaving',     'DYNAMIC_WEAVING',     s.DYNAMIC_WEAVING    as boolean)
   setupToggle('offhandTimer',       'SHOW_OFFHAND_TIMER',  s.SHOW_OFFHAND_TIMER as boolean)
