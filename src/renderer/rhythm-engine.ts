@@ -26,6 +26,8 @@ export interface GradeResult {
   totalRounds: number          // total mainhand rounds completed
   weaveAttempts: number        // total fist punch attempts (log events, hit or miss)
   weaveLanded: number          // fist attacks that dealt damage
+  weaveErrors: number          // every mistimed weave attempt flagged (clipping swings + mistimed key presses)
+  clippedRounds: number        // weaves that landed too late and clipped the next 2H swing
   keystrokeGrading: boolean    // which mode produced pctInGreen/grade
   totalFistDamage: number
   fightDuration: number // ms (total wall-clock duration)
@@ -108,6 +110,20 @@ export class RhythmEngine {
   roundCount = 0
   roundsWithWeave = 0
   keystrokeRoundsWithWeave = 0
+  /** Weaves that landed too late in the interval and clipped the next 2H swing (each counts against the grade). */
+  clippedRounds = 0
+  // Credit given to the most recently closed round, so a late weave can retro-credit it or a clip can revoke it.
+  private lastRoundValid = false
+  private lastRoundWeaved = false
+  private lastRoundKeyed = false
+  /** Distinct weave swings flagged as clips (each gets feedback; clippedRounds counts lost 2H swings). */
+  clipEvents = 0
+  /** Every flagged mistimed weave attempt (clipping swing or mistimed key press), each counted once. */
+  weaveErrors = 0
+  private lastErrorPressTs = -1e9
+  private lastErrorSwingTs = -1e9
+  private intervalClipped = false  // a clip was already counted for the current 2H interval (one per lost swing)
+  private intervalFistTs = 0        // reactionTs of the first weave swing since the last 2H round opened
   private roundHadKeystroke = false
   private roundHadFistAttempt = false
 
@@ -220,6 +236,12 @@ export class RhythmEngine {
         const sinceLast = this.lastCrushTime > 0 ? ((ts - this.lastCrushTime) / 1000).toFixed(3) : 'n/a'
         console.debug(`[calib] mainhand crush (new round): damage=${damage} hit=${_hit} skipCalibration=${skipCalibration} sinceLastCrush=${sinceLast}s`)
       }
+      // 2H swings lost to a clip/cascade: every predicted slot that passed with no 2H round was a weave
+      // opportunity the player never got. Count them as failed rounds (the first is already a clip).
+      if (this.intervalClipped && this.swingTimerValid && this.nextSwingTime > 0 && this.cfg.PUNCH_INTERVAL > 0) {
+        const lost = Math.round((ts - this.nextSwingTime) / s(this.cfg.PUNCH_INTERVAL))
+        if (lost > 0) { this.roundCount += lost; this.clippedRounds += Math.max(0, lost - 1) }
+      }
       this.roundOpen = true
       this.roundSkipCalibration = skipCalibration
       this.lastCrushTime = ts
@@ -227,6 +249,8 @@ export class RhythmEngine {
       this.roundReactionCounted = false
       this.roundHadFistAttempt = false
       this.roundHadKeystroke   = false
+      this.intervalClipped = false
+      this.intervalFistTs = 0
       this.roundFistDamages = []
       this.roundMainhandDamage = damage > 0 ? damage : 0
       // swingTimerValid intentionally kept — the predicted swing just happened as expected.
@@ -242,7 +266,14 @@ export class RhythmEngine {
   onFistAttack(ts: number, damage: number, hit: boolean, reactionTs: number): boolean {
     if (!this.inCombat) return false
 
-    if (this.isClip(ts)) {
+    // A second, separate weave swing within one 2H interval also clips the upcoming 2H swing: the first
+    // weave already used the offhand's turn. Extras of the same weave (flurry, Wu, double attack) land
+    // within ms of it, so only a swing a good fraction of the offhand delay later counts.
+    const sepMs = Math.max(400, this.effectiveOffhandDelay * 500)
+    const doubleWeave = this.intervalFistTs > 0 && reactionTs - this.intervalFistTs > sepMs
+    if (this.isClip(ts) || doubleWeave) {
+      this.noteErrorEvent(reactionTs, false)
+      this.countClip()
       for (let i = this.notes.length - 1; i >= 0; i--) {
         const note = this.notes[i]
         if (note.state === 'hit') {
@@ -251,6 +282,14 @@ export class RhythmEngine {
         }
       }
       return true
+    }
+    if (this.intervalFistTs === 0) this.intervalFistTs = reactionTs
+
+    // A weave swing after the round closed (> ROUND_CLUSTER_WINDOW after the 2H swing) but early enough
+    // not to clip the next 2H swing is still a correctly timed weave for the round just closed.
+    if (!this.roundOpen && this.lastRoundValid && !this.intervalClipped) {
+      if (!this.lastRoundWeaved) { this.roundsWithWeave++; this.lastRoundWeaved = true }
+      if (!this.lastRoundKeyed)  { this.keystrokeRoundsWithWeave++; this.lastRoundKeyed = true }
     }
 
     this.fistAttemptCount++
@@ -270,6 +309,49 @@ export class RhythmEngine {
       this.damageLog.push([reactionTs - this.combatStartTime, damage])
     }
     return false
+  }
+
+  /** Register a mistimed weave attempt for feedback and the summary count. Presses are separate attempts
+   *  if > 250 ms apart. A swing is the same attempt as a press flagged within the last 500 ms (the swing
+   *  follows its key by 150-350 ms), and its extra hits land within 400 ms of it. */
+  private noteErrorEvent(ts: number, isPress: boolean): void {
+    if (isPress) {
+      if (ts - this.lastErrorPressTs <= 250) return
+      this.lastErrorPressTs = ts
+    } else {
+      if (ts - this.lastErrorPressTs <= 500 || ts - this.lastErrorSwingTs <= 400) { this.lastErrorSwingTs = ts; return }
+      this.lastErrorSwingTs = ts
+    }
+    this.weaveErrors++
+    this.clipEvents++
+  }
+
+  /** A weave key press at a time that will clip the next 2H swing: after the weave window has closed, but
+   *  not within 250 ms of the predicted swing (a press right after the 2H swing can reach us before its
+   *  swing event does). Returns true if flagged; the press then earns no score. */
+  onWeaveKeyAttempt(ts: number): boolean {
+    if (!this.inCombat || !this.swingTimerValid || this.roundOpen || this.nextSwingTime <= 0) return false
+    const window = this.cfg.CLIP_AUTO ? s(this.effectiveOffhandDelay) : s(this.cfg.CLIP_DETECTION_WINDOW)
+    const bad = (ts > this.nextSwingTime - window && ts < this.nextSwingTime - 250) || ts > this.nextSwingTime + 300
+    if (!bad) return false
+    this.noteErrorEvent(ts, true)
+    this.countClip()
+    return true
+  }
+
+  /** Count one clip per lost 2H swing and revoke the credit the interval's weave had earned. */
+  private countClip(): void {
+    if (this.intervalClipped) return
+    this.intervalClipped = true
+    this.clippedRounds++
+    if (this.roundOpen) {
+      // Round not closed yet: it hasn't been credited, so just stop it from being credited.
+      this.roundHadFistAttempt = false
+      this.roundHadKeystroke = false
+    } else if (this.lastRoundValid) {
+      if (this.lastRoundWeaved) { this.roundsWithWeave--; this.lastRoundWeaved = false }
+      if (this.lastRoundKeyed)  { this.keystrokeRoundsWithWeave--; this.lastRoundKeyed = false }
+    }
   }
 
   onMiscDamage(damage: number): void {
@@ -533,7 +615,7 @@ export class RhythmEngine {
       roundsWeaved: this.roundsWithWeave,
       keystrokeRoundsWeaved: this.keystrokeRoundsWithWeave,
       totalRounds: this.roundCount,
-      weaveAttempts: this.fistAttemptCount, weaveLanded: this.fistAttackCount,
+      weaveAttempts: this.fistAttemptCount, weaveLanded: this.fistAttackCount, clippedRounds: this.clippedRounds, weaveErrors: this.weaveErrors,
       totalFistDamage: this.totalFistDamage, fightDuration, addedDps, totalDps,
       totalDamage: this.totalMeleeDamage, avgReactionMs,
       keystrokeGrading: useKeystroke, outOfRangeMs, engagedMs,
@@ -645,6 +727,9 @@ export class RhythmEngine {
     this.roundCount++
     if (this.roundHadFistAttempt) this.roundsWithWeave++
     if (this.roundHadKeystroke)   this.keystrokeRoundsWithWeave++
+    this.lastRoundValid  = true
+    this.lastRoundWeaved = this.roundHadFistAttempt
+    this.lastRoundKeyed  = this.roundHadKeystroke
 
     const fistTotal = this.roundFistDamages.reduce((s, d) => s + d, 0)
     this.roundFistDamages = []
@@ -678,8 +763,10 @@ export class RhythmEngine {
     return (
       this.swingTimerValid &&
       !this.roundOpen &&
-      !this.notes.some(n => n.state === 'active') &&
-      Math.abs(ts - this.nextSwingTime) < window
+      // From one offhand delay before the predicted 2H swing onward, with no 2H round open. There is
+      // deliberately no upper bound: after a clip the 2H swing is held back and a cascade of weaves can
+      // run many intervals past the predicted time. Out-of-range and combat end clear swingTimerValid.
+      ts > this.nextSwingTime - window
     )
   }
 
@@ -695,6 +782,7 @@ export class RhythmEngine {
     this.fistAttemptCount = 0; this.fistAttackCount = 0; this.totalFistDamage = 0; this.totalMeleeDamage = 0
     this.reactionTimeSum = 0; this.reactionTimeCount = 0; this.lastMainhandTs = 0; this.roundReactionCounted = false
     this.roundCount = 0; this.roundsWithWeave = 0; this.keystrokeRoundsWithWeave = 0
+    this.clippedRounds = 0; this.lastRoundValid = false; this.lastRoundWeaved = false; this.lastRoundKeyed = false; this.intervalClipped = false; this.intervalFistTs = 0; this.clipEvents = 0; this.weaveErrors = 0; this.lastErrorPressTs = -1e9; this.lastErrorSwingTs = -1e9
     this.roundHadFistAttempt = false; this.roundHadKeystroke = false
     this.notes = []; this.nextId = 0
     this.roundOpen = false; this.notesAnchored = false

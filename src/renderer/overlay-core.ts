@@ -312,7 +312,7 @@ export abstract class OverlayCore {
       if (this.weaveHitRoundId === id) return        // a hit landed during the grace period
       this.missFlash = 1
       trace('weave-miss-fired', { path: 'grace-timer', round: id, wantWhiff, fistSoundOnMiss: this.cfg.FIST_SOUND_ON_MISS }, true)
-      if (wantWhiff && this.cfg.FIST_SOUND_ON_MISS) this.audio.play('whiff')
+      if (wantWhiff && this.cfg.FIST_SOUND_ON_MISS) this.audio.play(this.weaveMissSound())
     }, OverlayCore.WEAVE_ROUND_GRACE_MS)
   }
 
@@ -346,7 +346,12 @@ export abstract class OverlayCore {
     if (this.weaveHitRoundId === h.id) return
     this.missFlash = 1
     trace('weave-miss-fired', { path: 'round-flush', round: h.id, wantWhiff: h.whiff, fistSoundOnMiss: this.cfg.FIST_SOUND_ON_MISS }, true)
-    if (h.whiff && this.cfg.FIST_SOUND_ON_MISS) this.audio.play('whiff')
+    if (h.whiff && this.cfg.FIST_SOUND_ON_MISS) this.audio.play(this.weaveMissSound())
+  }
+
+  /** Sound for a weave miss per WEAVE_AUDIO_MODE: 'allHit' plays the hit sound so the beat stays even. */
+  protected weaveMissSound(): string {
+    return this.cfg.WEAVE_AUDIO_MODE === 'allHit' ? 'punch' : 'whiff'
   }
 
   // ── IPC entry ───────────────────────────────────────────────
@@ -536,6 +541,7 @@ export abstract class OverlayCore {
 
         // ── Normal weave mode ───────────────────────────────────
         const adjTs  = fistNow - this.cfg.LATENCY_COMPENSATION * 1000
+        const clipsBefore = this.rhythm.clipEvents
         const isClip = this.rhythm.onFistAttack(adjTs, damage, hit, fistNow)
         if (traceRecording()) trace('fist-eval', { adjTs: Math.round(adjTs * 100) / 100, fistNow: Math.round(fistNow * 100) / 100, isClip, inWindow: this.rhythm.isInWeaveWindow(adjTs), hit, damage, round: fistRound, positiveAudio: this.cfg.POSITIVE_AUDIO_IN_WINDOW, fistSoundOnMiss: this.cfg.FIST_SOUND_ON_MISS, tagged: this.weaveTagged, hitAlreadyThisRound: this.weaveHitRoundId === this.weaveRoundId }, true)
         this.dwPendingTs = 0  // offhand swing confirmed — cancel any pending DW no-roll timer
@@ -543,8 +549,7 @@ export abstract class OverlayCore {
         if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
         const [hzx, hzy] = this.hzCenter()
         if (isClip) {
-          this.clipWarn = 1
-          this.audio.play('error')
+          this.clipFeedback(this.rhythm.clipEvents > clipsBefore)
         } else if (this.cfg.POSITIVE_AUDIO_IN_WINDOW && this.rhythm.isInWeaveWindow(adjTs)) {
           // Good timing → punch sound regardless of mob hit/miss.
           // Mob hit: full visual (hitFlash + particles).
@@ -797,14 +802,14 @@ export abstract class OverlayCore {
         this.applyDynamicWeaveWindow(offhandDelay)
         const fistNow = now()
         const adjTs   = fistNow - this.cfg.LATENCY_COMPENSATION * 1000
+        const clipsBefore = this.rhythm.clipEvents
         const isClip  = this.rhythm.onFistAttack(adjTs, 0, false, fistNow)
         this.lastCombatActivity = ts
         this.consecutiveCrushesWithoutFist = 0
         this.lastFistAttackTs = fistNow
         if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
         if (isClip) {
-          this.clipWarn = 1
-          this.audio.play('error')
+          this.clipFeedback(this.rhythm.clipEvents > clipsBefore)
         } else {
           this.missFlash = 1
           if (this.cfg.FIST_SOUND_ON_MISS) {
@@ -1048,6 +1053,16 @@ export abstract class OverlayCore {
     }
   }
 
+  /** A weave landed too late (or too early, before the 2H swing came back up) and clipped the 2H swing. Feedback fires once per lost
+   *  swing (`fresh`); the engine has already counted it against the grade. */
+  protected clipFeedback(fresh: boolean): void {
+    if (!fresh) return
+    this.clipWarn = 1
+    this.audio.play('error')
+    this.pushStyled('message', 1500, { text: 'WEAVE CLIPPED', color: '#ff4040' })
+    trace('weave-clip', { clipped: this.rhythm.clippedRounds, events: this.rhythm.clipEvents }, true)
+  }
+
   /** Arm the "DW no roll" check. Deliberately strict — it only arms when the weave key is pressed
    *  shortly after a mainhand swing round, no weave swing has already landed since that mainhand
    *  swing, and no check is already pending/armed for this round (key mashing arms once). It then
@@ -1095,6 +1110,13 @@ export abstract class OverlayCore {
       return
     }
     this.lastWeaveKeyTs = ts
+    // A press that will clip the next 2H swing is an error whether or not a swing follows: flag it and
+    // skip scoring / DW no-roll arming.
+    const errBefore = this.rhythm.clipEvents
+    if (this.rhythm.onWeaveKeyAttempt(ts)) {
+      this.clipFeedback(this.rhythm.clipEvents > errBefore)
+      return
+    }
     if (this.cfg.KEYSTROKE_GRADING) {
       const [hit] = this.rhythm.registerClick(ts)
       // Arm DW timer from key press only when not using inferred bandolier detection
@@ -1112,7 +1134,10 @@ export abstract class OverlayCore {
   protected playDwNoRollCue(): void {
     const mode = this.cfg.DW_NO_ROLL_MODE
     if (mode === 'off') return
-    this.audio.play(mode === 'hit' ? 'punch' : mode === 'miss' ? 'whiff' : 'dw_ok')
+    const wam = this.cfg.WEAVE_AUDIO_MODE
+    const sound = wam === 'allHit' ? 'punch' : wam === 'noRollWhiff' ? 'whiff'
+      : mode === 'hit' ? 'punch' : mode === 'miss' ? 'whiff' : 'dw_ok'
+    this.audio.play(sound)
     this.dwNoRollFlash = 1
   }
 

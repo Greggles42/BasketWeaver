@@ -44,6 +44,9 @@ export const Config = {
   SHOW_DEBUG_OPTIONS: false,
   // What a "DW no roll" does: 'on' = soft chirp + text, 'hit' = hit (punch) sound + text, 'miss' = miss (whiff) sound + text, 'off' = nothing.
   DW_NO_ROLL_MODE: 'on' as 'on' | 'off' | 'hit' | 'miss',
+  // Weave feedback sounds: 'standard' = distinct hit / miss / no-roll cues, 'allHit' = every weave cue
+  // (miss and no-roll too) plays the hit sound for a steady beat, 'noRollWhiff' = a no-roll plays the miss whiff.
+  WEAVE_AUDIO_MODE: 'standard' as 'standard' | 'allHit' | 'noRollWhiff',
 
   // ── Inferred DW checks ───────────────────────────────────────
   // When true, arms the DW no-roll timer from bandolier swap events (isWeaveSet=true)

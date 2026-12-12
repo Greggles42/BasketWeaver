@@ -752,6 +752,16 @@ async function init(): Promise<void> {
     }
   }
 
+  // ── Weave feedback audio mode ────────────────────────────────
+  const weaveAudioGroup = document.getElementById('weaveAudioMode')
+  if (weaveAudioGroup) {
+    const cur = (s.WEAVE_AUDIO_MODE as string) ?? 'standard'
+    for (const r of weaveAudioGroup.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+      if (r.value === cur) r.checked = true
+      r.addEventListener('change', () => { if (r.checked) window.settingsAPI.setSetting('WEAVE_AUDIO_MODE', r.value) })
+    }
+  }
+
   // ── Always-on-top mode radio ──────────────────────────────────
   const aotGroup = document.getElementById('alwaysOnTopMode')
   if (aotGroup) {

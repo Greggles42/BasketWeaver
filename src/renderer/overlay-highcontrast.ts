@@ -1056,7 +1056,8 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.font = '800 14px "Archivo", sans-serif'
     ctx.fillStyle = this.rgba(HC.text, a)
     const weaved = (g as any).keystrokeGrading ? (g as any).keystrokeRoundsWeaved : (g as any).roundsWeaved
-    ctx.fillText(`${weaved}/${(g as any).totalRounds} WEAVES LANDED`, 96, h / 2 - rowH)
+    const clipped = (g as any).weaveErrors ?? 0
+    ctx.fillText(`${weaved}/${(g as any).totalRounds} WEAVES LANDED${clipped ? `  (${clipped} ERRORS)` : ''}`, 96, h / 2 - rowH)
     ctx.font = '600 12px "Archivo", sans-serif'
     ctx.fillText(`NET ${Math.round((g as any).totalDps ?? 0)} DPS`, 96, h / 2)
     ctx.fillStyle = this.rgba(HC.weaveDps, a)

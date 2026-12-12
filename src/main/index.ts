@@ -370,10 +370,15 @@ function updateUserTasks(): void {
   if (process.platform !== 'win32') return
   // Unpackaged (dev) runs launch electron.exe, which needs the app folder as its first argument.
   const appArg = app.isPackaged ? '' : `"${app.getAppPath()}" `
+  // Jump List icons must be .ico/.exe/.dll (not PNG). In dev process.execPath is electron.exe, which
+  // would show the default Electron icon, so point at the bundled .ico in both modes.
+  const taskIcon = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.ico')
+    : path.join(app.getAppPath(), 'src/icon/basketweaver.ico')
   const task = (args: string, title: string, description: string): Electron.Task => ({
     program:     process.execPath,
     arguments:   appArg + args,
-    iconPath:    process.execPath,
+    iconPath:    taskIcon,
     iconIndex:   0,
     title,
     description,

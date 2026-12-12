@@ -8,6 +8,26 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-12 (jump list icons) — uncommitted
+
+- Jump List tasks used `process.execPath` as icon (electron.exe in dev -> default Electron icon). Added `src/icon/basketweaver.ico` (PNG-embedded 16–256, built from the PNGs), shipped as `resources/icon.ico` via extraResources; `updateUserTasks` uses it in both modes. Needs a restart (and for a packaged build, a rebuild) to see; Windows may cache the jump list icons.
+
+## 2026-12-12 (clip detection rework) — uncommitted
+
+- Clip model: a weave swing too late in the interval (within one offhand delay of the predicted 2H swing, round already closed) clips the next 2H swing. Earlier "early key / late round" heuristic REMOVED (wrong model).
+- Root bug: `RhythmEngine.isClip` required `!notes.some(active)`, but upcoming notes are pre-generated as `active`, so it almost never fired. Condition dropped.
+- Grading: `clippedRounds` counted once per lost swing (`lastClipSwingTime`); a clip revokes the closed round's weave/keystroke credit. A weave landing after the 0.5 s round-cluster close but before the clip zone now retro-credits the closed round (previously lost). Grade screens show "(N clipped)". Feedback: `OverlayCore.clipFeedback` (error sound, red wash, "CLIPPED" banner), once per clip.
+- Follow-up: clip zone is now [next 2H - offhand delay, next 2H + 1 interval] with no round open, so cascaded weaves swung before a held-back 2H returns still clip (one count per lost 2H swing). Banner reads "WEAVE CLIPPED".
+- Double weave: a 2nd separate weave swing in one 2H interval (gap > max(400ms, half offhand delay) from the 1st; extras like flurry/Wu land within ms) now clips too (`RhythmEngine.countClip`, `intervalClipped`/`intervalFistTs`, reset on each new 2H round). Revokes the interval's credit whether or not the round has closed.
+- Trace-driven fix (basketweaver-weave-trace-1797113695008.json, deliberate cascades): clip zone upper bound REMOVED (a 12 s cascade ran 7 intervals past predicted; 1-interval bound missed the 2nd weave); feedback now per distinct weave swing (`clipEvents`, gap > max(400ms, half offhand delay)) instead of once per lost 2H swing (cascade weaves were flagged isClip but silent); when the 2H finally returns after a clip, the skipped 2H slots are added to `roundCount` (failed opportunities) and `clippedRounds`. Known: FIST_ATTACK riposte lines count as weave swings in the clip zone.
+- Mistimed key presses are now errors too (`RhythmEngine.onWeaveKeyAttempt`, called first in `handleWeaveKeyPressed`): round closed and press in [next 2H - offhand delay, next 2H - 250ms] or > next 2H + 300ms -> error feedback, no scoring/DW arming. Trace showed ~7 of 24 presses in the cascades produced no swing event, so swing-only detection missed them. `weaveErrors` = every flagged attempt (press + swing within 400ms = one); grade screens now show "(N errors)" from it instead of `clippedRounds`.
+- Second trace (…1797114105425.json): error dedupe split in `noteErrorEvent` — presses distinct at > 250 ms (was 400, swallowed a 384 ms double press); a swing merges with a press flagged within 500 ms (key->swing lag was up to 350 ms) or a swing within 400 ms.
+- Untested in-app; `weave-clip` trace marks each detection. Leaderboard payload unchanged.
+
+## 2026-12-12 (weave audio mode) — uncommitted
+
+- New `WEAVE_AUDIO_MODE` (standard | allHit | noRollWhiff), radios in Audio tab ("Weave Feedback Audio"). allHit: weave miss + DW no-roll play `punch` (`weaveMissSound()`, `playDwNoRollCue`); noRollWhiff: no-roll plays `whiff`. Overrides DW_NO_ROLL_MODE's sound choice when not standard; DW_NO_ROLL_MODE=off and FIST_SOUND_ON_MISS=off still silence their cues. Typechecks; not run in-app.
+
 ## 2026-12-12 (final++) — cleanup + exact haste (uncommitted; prior work committed as f6b63a7)
 
 - Removed: tray "Mainhand Delay" submenu, Shift+T DW test hotkey, `AudioManager.cleanup()`/`testDwRollFail`.

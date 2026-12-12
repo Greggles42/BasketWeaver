@@ -890,7 +890,8 @@ export class RefinedOverlay extends OverlayCore {
     ctx.font = '600 12px "JetBrains Mono", monospace'
     ctx.fillStyle = this.rgba(PAL.text, a)
     const weaved = (g as any).keystrokeGrading ? (g as any).keystrokeRoundsWeaved : (g as any).roundsWeaved
-    ctx.fillText(`${weaved}/${(g as any).totalRounds} weaves landed`, 96, h / 2 - rowH)
+    const clipped = (g as any).weaveErrors ?? 0
+    ctx.fillText(`${weaved}/${(g as any).totalRounds} weaves landed${clipped ? `  (${clipped} errors)` : ''}`, 96, h / 2 - rowH)
     ctx.font = '500 11px "JetBrains Mono", monospace'
     ctx.fillText(`net ${Math.round((g as any).totalDps ?? 0)} dps`, 96, h / 2)
     ctx.fillStyle = this.rgba(PAL.weaveText, a)

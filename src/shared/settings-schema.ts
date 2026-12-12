@@ -33,7 +33,8 @@ export const SETTINGS: Record<string, SettingDef> = {
   KEYSTROKE_GRADING:        bool(true),
   INFERRED_DW_CHECKS:       bool(true),
   DW_NO_ROLL_MODE:          en(true, ['on', 'off', 'hit', 'miss']),
-  DW_ROLL_FAIL_DELAY_MS:    num(true, 0, 2000),
+  WEAVE_AUDIO_MODE:         en(true, ['standard', 'allHit', 'noRollWhiff']),
+  DW_ROLL_FAIL_DELAY_MS:   num(true, 0, 2000),
   DW_KEY_AFTER_MAINHAND_MS: num(true, 0, 5000),
   // ── Timing (overlay-only; Latency/Clip/TargetOffset previously never reached the overlay) ──
   WEAVE_WINDOW_MS:          num(true, 0, 2000),

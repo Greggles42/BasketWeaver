@@ -43,6 +43,10 @@
       {
         "from": "src/icon/basketweaver-icon-256.png",
         "to": "icon.png"
+      },
+      {
+        "from": "src/icon/basketweaver.ico",
+        "to": "icon.ico"
       }
     ],
     "files": [
