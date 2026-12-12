@@ -13,24 +13,13 @@
  *   overlay.toggleOrientation() / toggleHighContrast() / etc.
  */
 
-import { Config, type ConfigType } from '../shared/config'
-import { EvType, type GameEvent, type HitRecord } from '../shared/events'
-import { RhythmEngine, type GradeResult } from './rhythm-engine'
-import { AudioManager } from './audio-manager'
-import type { EncounterRecord } from '../shared/leaderboard-types'
-import { DISCIPLINE_COLORS, computeDiscReuseSeconds, formatCooldown } from '../shared/discipline-timers'
-import { BackstabTimer } from './backstab-timer'
-import { EvadeTimer } from './evade-timer'
+import { DISCIPLINE_COLORS, formatCooldown } from '../shared/discipline-timers'
 import { lookupMobAc } from '../shared/mob-ac'
+import { EVADE_STRIP_H, now, GradeScreen, RogueSummaryScreen, rgbaHex } from './overlay-anim'
+import { OverlayCore } from './overlay-core'
 
-// ── Tuning constants ──────────────────────────────────────────
-const COMBAT_IDLE_TIMEOUT_MS = 10_000
 const HEADER_H = 24
 const FOOTER_H = 24
-const HZ_X      = 80          // hit-zone x in horizontal mode
-const RUNWAY_PX = 392         // visible runway from hit zone
-const EVADE_STRIP_H = 20      // height (px) of the Rogue Mode evade/hide cooldown strip, pinned to the top of the highway
-
 // Refined Arcade palette
 const PAL = {
   bg:           '#0b0d17',
@@ -39,7 +28,6 @@ const PAL = {
   divider:      '#1a1e38',
   text:         '#d8dbf0',
   textDim:      '#8189a8',
-  textVeryDim:  '#596080',
   hitZone:      '#ffc828',
   hitFlash:     '#ffe678',
   weaveFill:    'rgba(90,235,150,',   // append "<a>)"
@@ -62,1260 +50,51 @@ const PAL = {
   centerLine:   '#232a55',
 }
 
-const now = () => performance.now()
-
-/** Highest total damage within any rolling `windowMs` window of a
- *  [elapsedMs, damage] log — used for the Rogue Mode "best burst" stat
- *  (mirrors RhythmEngine.getBestWindowDamage for the monk-mode equivalent). */
-function bestWindowDamage(log: Array<[number, number]>, windowMs = 1000): number {
-  if (log.length === 0) return 0
-  const sorted = [...log].sort((a, b) => a[0] - b[0])
-  let best = 0, sum = 0, left = 0
-  for (let right = 0; right < sorted.length; right++) {
-    sum += sorted[right][1]
-    while (sorted[left][0] < sorted[right][0] - windowMs) { sum -= sorted[left][1]; left++ }
-    if (sum > best) best = sum
-  }
-  return best
-}
-
-// Audio debounce keys for the debuff alert sounds — cleared on mob death /
-// combat end so the next encounter's first alert always plays.
-const DEBUFF_ALERT_SOUND_NAMES = ['rooted', 'tashed', 'slowed', 'snared', 'enrage', 'enraged']
-
-// ── Tiny animation objects ───────────────────────────────────
-class Banner {
-  static FADE_IN = 300; static FADE_OUT = 500
-  text: string; color: string; duration: number; born = now()
-  bigNumber?: string
-  large: boolean
-  constructor(text: string, color: string, duration = 4000, bigNumber?: string, large = false) {
-    this.text = text; this.color = color; this.duration = duration; this.bigNumber = bigNumber; this.large = large
-  }
-  get alpha() {
-    const age = now() - this.born
-    if (age < Banner.FADE_IN) return age / Banner.FADE_IN
-    const rem = this.duration - age
-    if (rem <= 0) return 0
-    if (rem < Banner.FADE_OUT) return rem / Banner.FADE_OUT
-    return 1
-  }
-  get expired() { return now() - this.born >= this.duration }
-}
-
-class GradeScreen {
-  static FADE_IN = 400; static HOLD = 5000; static FADE_OUT = 500
-  result: GradeResult; born = now(); dismissed = false
-  constructor(result: GradeResult) { this.result = result }
-  dismiss() { this.dismissed = true }
-  get alpha() {
-    if (this.dismissed) return 0
-    const age = now() - this.born
-    const total = GradeScreen.FADE_IN + GradeScreen.HOLD + GradeScreen.FADE_OUT
-    if (age < GradeScreen.FADE_IN) return age / GradeScreen.FADE_IN
-    if (age > total) return 0
-    const rem = total - age
-    if (rem < GradeScreen.FADE_OUT) return rem / GradeScreen.FADE_OUT
-    return 1
-  }
-  get expired() {
-    if (this.dismissed) return true
-    const age = now() - this.born
-    return age > GradeScreen.FADE_IN + GradeScreen.HOLD + GradeScreen.FADE_OUT
-  }
-  get remainingMs() {
-    if (this.dismissed) return 0
-    const total = GradeScreen.FADE_IN + GradeScreen.HOLD + GradeScreen.FADE_OUT
-    return Math.max(0, total - (now() - this.born))
-  }
-}
-
-interface RogueSummaryResult {
-  mobName: string
-  fightDuration: number  // ms
-  netDps: number
-  backstabDps: number
-  hits: number
-  misses: number
-  bestOneSecondDamage: number
-}
-
-class RogueSummaryScreen {
-  static FADE_IN = 400; static HOLD = 5000; static FADE_OUT = 500
-  result: RogueSummaryResult; born = now()
-  constructor(result: RogueSummaryResult) { this.result = result }
-  get alpha() {
-    const age = now() - this.born
-    const total = RogueSummaryScreen.FADE_IN + RogueSummaryScreen.HOLD + RogueSummaryScreen.FADE_OUT
-    if (age < RogueSummaryScreen.FADE_IN) return age / RogueSummaryScreen.FADE_IN
-    if (age > total) return 0
-    const rem = total - age
-    if (rem < RogueSummaryScreen.FADE_OUT) return rem / RogueSummaryScreen.FADE_OUT
-    return 1
-  }
-  get expired() {
-    const age = now() - this.born
-    return age > RogueSummaryScreen.FADE_IN + RogueSummaryScreen.HOLD + RogueSummaryScreen.FADE_OUT
-  }
-  get remainingMs() {
-    const total = RogueSummaryScreen.FADE_IN + RogueSummaryScreen.HOLD + RogueSummaryScreen.FADE_OUT
-    return Math.max(0, total - (now() - this.born))
-  }
-}
-
 interface Particle { x:number; y:number; vx:number; vy:number; life:number; ttl:number; size:number }
 
-// A tumbling rectangular fragment used by the weave-window "explode" animation —
-// visually distinct from the round gold hit particles (Particle above). `kind`
-// picks the fill/stroke color at draw time (weave green vs rogue-mode backstab red).
-interface Shard { x:number; y:number; vx:number; vy:number; life:number; ttl:number; size:number; rot:number; vr:number; kind: 'weave' | 'backstab' | 'evade' }
-
 // ── Main class ────────────────────────────────────────────────
-export class RefinedOverlay {
-  private canvas: HTMLCanvasElement
-  private ctx: CanvasRenderingContext2D
-  private cfg: ConfigType
-  private rhythm: RhythmEngine
-  readonly audio: AudioManager
-
-  private hzX = HZ_X
-  private hzY = 0
-  private runway = RUNWAY_PX
-  private highwayY = HEADER_H
-  private highwayH = 0
-  private speed = 0; private targetSpeed = 0
-
-  // Visual state
-  private hitFlash = 0
-  private missFlash = 0       // soft "—" chip when a weave passes unused
-  private clipWarn = 0        // harsh red wash on actual clip
-  private dwRollFlash = 0     // DW roll failure: keystroke in window, no fist in log
-  private wuProcFlash = 0     // Technique of Master Wu proc indicator, by the target icon
-  private wuProcLabel = ''
-  private wuProcSub   = ''
-  private tripleAttackFlash = 0    // small top-right icon, independent of banners/wuProc
-  private quadAttackFlash   = 0    // same, for a 4-in-a-row cluster
-  private multiAttackHits: number[] = []  // mainhand-crush timestamps in the current round
-  private multiAttackRoundStart = 0       // ts of the round's first hit — round is capped to 100ms from here
-  private multiAttackFlushTimer: ReturnType<typeof setTimeout> | null = null
-  private dwPendingTs = 0    // timestamp when weave key landed in window; cleared by fist or timer
-  private particles: Particle[] = []
-  private weaveShards: Shard[] = []
-  // Which round's swingTime the fade/explode state below belongs to — lets a new
-  // round's box start fresh (fully visible) without an explicit round-change hook.
-  private weaveFadeAnchorSwingTime = -1
-  private weaveBoxExplodeTs = 0   // performance.now() of explosion; 0 = this round's box hasn't exploded
-  private static readonly WEAVE_FADE_MS = 150   // how fast the exploded box's fill disappears
-  private banners: Banner[] = []
-  private gradeScreen: GradeScreen | null = null
-  private copyFlash: { text: string; color: string; born: number } | null = null
-  private lastGradeResult: import('./rhythm-engine').GradeResult | null = null
-  private fightHistory: GradeResult[] = []
-  // ── Rogue Mode ────────────────────────────────────────────────
-  private backstab: BackstabTimer
-  private evade: EvadeTimer
-  // Backstab/evade flashes are deliberately NOT anchored to readyAt like
-  // weaveFadeAnchorSwingTime/weaveBoxExplodeTs are for the (short-cycle)
-  // mainhand weave window — on Rogue Mode's much longer cooldowns that anchor
-  // pattern left the box/strip fill invisible for the rest of the cycle after
-  // every explosion. These are simple one-shot timestamps instead: the box is
-  // always drawn at full opacity, and the flash is a separate decaying overlay.
-  private backstabFlashT = 0
-  private backstabFlashRect: { x: number; y: number; w: number; h: number } | null = null
-  private evadeFlashT = 0
-  private rogueInCombat = false
-  private rogueFightStartTs = 0
-  private rogueDamageTotal = 0
-  private rogueBackstabDamageTotal = 0
-  private rogueBackstabHits = 0
-  private rogueBackstabMisses = 0
-  private rogueSummaryScreen: RogueSummaryScreen | null = null
-  /** [elapsedMs since rogueFightStartTs, damage] pairs, for the best-1s-burst stat. */
-  private rogueDamageLog: Array<[number, number]> = []
-  /** Timestamp (performance.now()) of the last landed backstab — used to detect
-   *  a double backstab (two landed hits in quick succession) and to attribute a
-   *  CRIT_HIT to a backstab rather than a standard swing. */
-  private lastBackstabHitTs = 0
-  /** Highest single backstab hit recorded this session, per weapon name.
-   *  Session-scoped (not persisted) — resets on app restart, not per-fight. */
-  private rogueBackstabMaxByWeapon: Map<string, number> = new Map()
-  private dpsDisplayTotal   = 0
-  private dpsDisplayFist    = 0
-  private dpsLastUpdate     = 0
-  private lastFrameTime = 0
-  private lastOhSnapTs = 0
-  private lastCombatActivity = 0
-  private combatStartTs = 0
-  private swingTimerEverValid = false
-  private lastFistHitTs = 0
-  private lastFistAttackTs = 0
-  private hasteCalibrated = false  // true when haste% was derived from measured swings, not /mystats
-  private oorLastSoundTs = 0
-  private consecutiveCrushesWithoutFist = 0
-  private audioMutedRapidAttack = false
-  // ── Fist-only / swing-timer mode ─────────────────────────────
-  /** True when the player is punching without any detected mainhand weapon swings.
-   *  Audio is silenced and fist timing drives the swing timer instead. */
-  private fistOnlyMode = false
-  private combatFistCount  = 0   // fist attempts since combat start
-  private combatCrushCount = 0   // mainhand crush events since combat start
-  private static readonly FIST_ONLY_THRESHOLD = 5  // fist attempts before declaring fist-only
-  private rapidAttackMuteUntil = 0
-  private static readonly RAPID_CRUSH_THRESHOLD = 4
-  private static readonly RAPID_MUTE_MS = 6000
-  avatarActive = false
-  savageryActive = false
-  savageryVariant: 'savagery' | 'ferocity' = 'savagery'
-  private weaveBandolierActive = false
-  private lastKnownMainhand = ''
-  private lastKnownAtkRating = 0
-  private avatarFightMs = 0;     private avatarFightStart:      number | null = null
-  private savageryFightMs = 0;   private savageryFightStart:    number | null = null
-  private innerflameFlightMs = 0; private innerflameFlightStart: number | null = null
-  private innerflameUntil  = 0   // performance.now() expiry; 0 = inactive
-  private whirlwindUntil   = 0   // performance.now() expiry; 0 = inactive
-  private stonestanceUntil = 0   // performance.now() expiry; 0 = inactive
-  // The server uses ONE shared reuse timer for all disciplines: performance.now()
-  // timestamp when any discipline becomes usable again. Persists through death/zone.
-  private discReadyAt = 0
-  // ── Time-weighted average haste% across the fight ─────────────
-  // Haste can change mid-fight (clicky, disc, or auto-calibration correcting a
-  // wrong initial read) — track how long each value held so the displayed and
-  // leaderboard-reported haste% reflect the whole fight, not just the latest value.
-  private hasteFightWeightedMs = 0
-  private hasteSegStart: number | null = null
-  private hasteSegValue = 0
-
-  pinned = true
-  charName = ''
-  logSelected = false
-  private lastLogActivityTs = 0  // updated on log-selected or any game event
-  private currentTarget = ''
-  private lastEnrageAlertMob = ''
-  private lastEnrageAlertTs  = 0
-  private lastRootAlertMob = ''
-  private lastRootAlertTs  = 0
-  private lastTashAlertMob = ''
-  private lastTashAlertTs  = 0
-  private lastSlowAlertMob = ''
-  private lastSlowAlertTs  = 0
-  private lastSnareAlertMob = ''
-  private lastSnareAlertTs  = 0
-  private topCrits:      HitRecord[] = []
-  private topHugeRounds: HitRecord[] = []
-  // Post-combat glide: keep weave windows scrolling for 3 s after mob dies
-  private postCombatGlideUntil = 0
-  private postCombatNextSwing  = 0
-  private postCombatLastCrush  = 0
-  private postCombatRoundOpen  = false
-
+export class RefinedOverlay extends OverlayCore {
   constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas
-    this.ctx = canvas.getContext('2d')!
-    this.cfg = Config
-    this.rhythm = new RhythmEngine(Config)
-    this.audio = new AudioManager(Config)
-    this.audio.preload()
-    this.backstab = new BackstabTimer(this.cfg.ROGUE_SWAP_WARN_MS)
-    this.evade = new EvadeTimer()
+    super(canvas)
     this.computeLayout()
   }
 
-  get inCombat(): boolean { return this.cfg.ROGUE_MODE_ENABLED ? this.rogueInCombat : this.rhythm.inCombat }
-
-  // ── Public lifecycle ────────────────────────────────────────
-  start(): void {
-    const TARGET = 1000 / 60
-    this.lastFrameTime = now()
-    const loop = (ts: number) => {
-      requestAnimationFrame(loop)
-      const elapsed = ts - this.lastFrameTime
-      if (elapsed < TARGET - 0.5) return
-      const dt = Math.min(elapsed / 1000, 0.1)
-      this.lastFrameTime = ts
-      this.update(dt); this.draw()
+  protected override extraAnimating(): boolean { return this.particles.length > 0 }
+  protected override updateVisuals(dt: number): void {
+    for (const p of this.particles) {
+      p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt
+      p.vy += 360 * dt; p.vx *= Math.max(0, 1 - 2 * dt)
     }
-    requestAnimationFrame(loop)
+    this.particles = this.particles.filter(p => p.life < p.ttl)
   }
 
-  // ── Layout ──────────────────────────────────────────────────
-  private resizeCanvas(): void {
-    const [w, h] = this.windowSize()
-    this.canvas.width = w; this.canvas.height = h
-  }
-  private windowSize(): [number, number] {
+  protected particles: Particle[] = []
+
+  protected windowSize(): [number, number] {
     return [this.cfg.WINDOW_WIDTH, this.cfg.WINDOW_HEIGHT]
   }
-  private computeLayout(): void {
+
+  protected override computeLayout(): void {
     const [w, h] = this.windowSize()
     this.highwayY = HEADER_H
     this.highwayH = h - HEADER_H - FOOTER_H
     this.hzX = Math.max(10, Math.trunc(w * this.cfg.TARGET_POSITION_PCT / 100))
-    this.hzY = 0
     this.runway = w - this.hzX - 8
     this.speed = this.runway / (4 * this.cfg.PUNCH_INTERVAL * 1000)
   }
-  private hzCenter(): [number, number] {
+
+  protected override hzCenter(): [number, number] {
     const vo = this.cfg.HIT_ZONE_VISUAL_OFFSET
     return [this.hzX + vo, this.highwayY + this.highwayH / 2]
   }
-  private projectAt(targetTime: number, t: number): [number, number] {
+
+  protected projectAt(targetTime: number, t: number): [number, number] {
     const vo = this.cfg.HIT_ZONE_VISUAL_OFFSET
     return [Math.trunc(this.hzX + vo + (targetTime - t) * this.speed),
             this.highwayY + this.highwayH / 2]
   }
 
-  showBanner(text: string, color: string, duration?: number, large = false): void {
-    this.banners.push(new Banner(text, color, duration, undefined, large))
-  }
-
-  // Delays the banner until any active post-fight summary screen has finished
-  // (grade screen / rogue summary), so the rank alert doesn't compete with it.
-  showRankBanner(text: string, color: string, duration = 6000, onShow?: () => void): void {
-    const remaining = Math.max(this.gradeScreen?.remainingMs ?? 0, this.rogueSummaryScreen?.remainingMs ?? 0)
-    const fire = () => { this.showBanner(text, color, duration, true); onShow?.() }
-    if (remaining > 0) setTimeout(fire, remaining)
-    else fire()
-  }
-
-  // ── IPC entry ───────────────────────────────────────────────
-  handleGameEvent(ev: GameEvent): void {
-    this.lastLogActivityTs = now()
-    const ts = ev.ts
-    switch (ev.type) {
-      case EvType.COMBAT_START:
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          if (!this.rogueInCombat) {
-            this.rogueInCombat = true
-            this.rogueFightStartTs = now()
-            this.rogueDamageTotal = 0
-            this.rogueBackstabDamageTotal = 0
-            this.rogueBackstabHits = 0
-            this.rogueBackstabMisses = 0
-            this.rogueDamageLog = []
-            this.backstab.onCombatStart()
-            this.audio.play('combat_start')
-            this.rogueSummaryScreen = null
-            this.combatStartTs = now()
-          }
-          this.lastCombatActivity = ts
-          break
-        }
-        if (!this.rhythm.inCombat) {
-          this.postCombatGlideUntil = 0
-          this.fistOnlyMode = false
-          this.combatFistCount = 0
-          this.combatCrushCount = 0
-          this.rhythm.onCombatStart(now())
-          this.audio.play('combat_start')
-          this.gradeScreen = null
-          this.clearRapidAttackMute()
-          this.combatStartTs = now()
-          this.swingTimerEverValid = false
-          this.dpsDisplayTotal = 0; this.dpsDisplayFist = 0; this.dpsLastUpdate = 0
-          const t0 = now()
-          this.avatarFightMs = 0;      this.avatarFightStart      = this.avatarActive          ? t0 : null
-          this.savageryFightMs = 0;    this.savageryFightStart    = this.savageryActive         ? t0 : null
-          this.innerflameFlightMs = 0; this.innerflameFlightStart = this.innerflameUntil > t0  ? t0 : null
-          this.hasteFightWeightedMs = 0; this.hasteSegStart = t0; this.hasteSegValue = this.cfg.HASTE_PCT
-          // Re-seed disciplinesUsed for any disc already active when combat starts
-          // (resetScore cleared the set; BUFF_CHANGED fired before first swing)
-          if (this.innerflameUntil > t0) this.rhythm.disciplinesUsed.add('innerflame')
-          if (this.whirlwindUntil  > t0) this.rhythm.disciplinesUsed.add('whirlwind')
-          if (this.stonestanceUntil > t0) this.rhythm.disciplinesUsed.add('stonestance')
-        }
-        this.lastCombatActivity = ts
-        break
-      case EvType.MOB_DIED: {
-        this.audio.resetDebounce(DEBUFF_ALERT_SOUND_NAMES)
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          if (this.rogueInCombat) {
-            this.finishRogueFight((ev.data?.mobName as string) ?? '')
-          }
-          break
-        }
-        if (this.rhythm.inCombat) {
-          this.postCombatGlideUntil = now() + 3000
-          this.postCombatNextSwing  = this.rhythm.nextSwingTime
-          this.postCombatLastCrush  = this.rhythm.lastCrushTime
-          this.postCombatRoundOpen  = this.rhythm.roundOpen
-          const result = this.rhythm.onCombatEnd(ts)
-          result.mobName = (ev.data?.mobName as string) ?? ''
-          this.audio.play('combat_end')
-          this.lastGradeResult = result
-          this.pushHistory(result)
-          this.sendLeaderboardRecord(result)
-          this.gradeScreen = new GradeScreen(result)
-        }
-        this.clearRapidAttackMute()
-        break
-      }
-      case EvType.COMBAT_END:
-        this.audio.resetDebounce(DEBUFF_ALERT_SOUND_NAMES)
-        if (/\bYou have been slain\b/i.test((ev.data?.line as string) ?? '')) this.clearDisciplineBuffs()
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          if (this.rogueInCombat) {
-            this.rogueInCombat = false
-            this.backstab.onCombatEnd()
-          }
-          break
-        }
-        if (this.rhythm.inCombat) {
-          this.postCombatGlideUntil = now() + 3000
-          this.postCombatNextSwing  = this.rhythm.nextSwingTime
-          this.postCombatLastCrush  = this.rhythm.lastCrushTime
-          this.postCombatRoundOpen  = this.rhythm.roundOpen
-          this.rhythm.onCombatEnd(ts)
-        }
-        this.clearRapidAttackMute()
-        break
-      case EvType.MAINHAND_CRUSH: {
-        const crushTs = now()
-        const damage = (ev.data?.damage as number) ?? 0
-        const hit    = (ev.data?.hit    as boolean) ?? false
-        if (ev.data?.target) this.currentTarget = ev.data.target as string
-        this.combatCrushCount++
-        if (hit) this.checkTripleAttack(crushTs)
-        if (this.fistOnlyMode) {
-          // Weapon detected mid-fight — exit swing-timer mode
-          this.fistOnlyMode = false
-          this.banners.push(new Banner('Weapon detected — weave mode', PAL.weaveText, 3000))
-        }
-        // Resume if combat ended spuriously mid-fight (preserves damage stats)
-        if (!this.rhythm.inCombat) {
-          this.postCombatGlideUntil = 0
-          this.rhythm.resumeCombat(crushTs)
-        }
-        // A mainhand hit means the player is back in range — close any open OOR period
-        this.rhythm.onReturnInRange(crushTs)
-        this.rhythm.onMainhandCrush(crushTs, damage, hit, this.weaveBandolierActive)
-        this.lastCombatActivity = crushTs
-        this.consecutiveCrushesWithoutFist++
-        if (this.consecutiveCrushesWithoutFist >= RefinedOverlay.RAPID_CRUSH_THRESHOLD) {
-          this.audioMutedRapidAttack = true
-          this.rapidAttackMuteUntil = crushTs + RefinedOverlay.RAPID_MUTE_MS
-          this.audio.setTemporaryMute(true)
-        }
-        this.audio.playForce('crush')
-        this.oorLastSoundTs = 0
-        break
-      }
-      case EvType.FIST_ATTACK: {
-        const fistNow = now()
-        const damage  = (ev.data?.damage as number)  ?? 0
-        const hit     = (ev.data?.hit    as boolean) ?? false
-        this.lastCombatActivity = ts
-        this.lastFistAttackTs = fistNow
-
-        // ── Fist-only / swing-timer detection ──────────────────
-        if (this.combatCrushCount === 0) this.combatFistCount++
-        if (!this.fistOnlyMode && this.combatCrushCount === 0
-            && this.combatFistCount >= RefinedOverlay.FIST_ONLY_THRESHOLD) {
-          this.fistOnlyMode = true
-          this.banners.push(new Banner('Swing Timer Mode', PAL.weaveText, 4000))
-          window.debugAPI.logEvent({
-            kind: 'anomaly', level: 'warn', category: 'swing-timer-mode',
-            message: `Swing Timer Mode entered — ${this.combatFistCount} fist attacks with 0 mainhand crushes seen; ` +
-              `no mainhand weapon detected, weave credit is suspended and fist swings are being treated as the primary attack`,
-          })
-        }
-
-        if (this.fistOnlyMode) {
-          // No mainhand weapon detected — treat fist as the primary attack.
-          // Route through onMainhandCrush so the swing timer calibrates from fist timing.
-          // Audio and weave visuals are suppressed; the highway acts as a punch-round timer.
-          this.rhythm.onReturnInRange(fistNow)
-          this.rhythm.onMainhandCrush(fistNow, damage, hit, false)
-          break
-        }
-
-        // ── Normal weave mode ───────────────────────────────────
-        const adjTs  = fistNow - this.cfg.LATENCY_COMPENSATION * 1000
-        const isClip = this.rhythm.onFistAttack(adjTs, damage, hit, fistNow)
-        this.dwPendingTs = 0  // offhand swing confirmed — cancel any pending DW no-roll timer
-        this.consecutiveCrushesWithoutFist = 0
-        if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
-        const [hzx, hzy] = this.hzCenter()
-        if (isClip) {
-          this.clipWarn = 1
-          this.audio.play('error')
-        } else if (this.cfg.POSITIVE_AUDIO_IN_WINDOW && this.rhythm.isInWeaveWindow(adjTs)) {
-          // Good timing → punch sound regardless of mob hit/miss.
-          // Mob hit: full visual (hitFlash + particles).
-          // Mob miss: show miss text but still play punch (not whiff) — timing was correct.
-          this.audio.play('punch')
-          if (hit && damage > 0) {
-            this.lastFistHitTs = fistNow
-            this.hitFlash = 1
-            this.spawnParticles(hzx, hzy)
-            // Weave landed while the window was on target — break the green box apart.
-            if (this.cfg.WEAVE_EXPLODE_ENABLED) this.spawnWeaveExplosion()
-          } else {
-            this.missFlash = 1
-          }
-        } else if (this.cfg.POSITIVE_AUDIO_IN_WINDOW) {
-          // Bad timing → whiff regardless of mob hit/miss
-          // Log-confirmed: hit status is known, play immediately (no defer needed)
-          this.missFlash = 1
-          if (this.cfg.FIST_SOUND_ON_MISS) this.audio.play('whiff')
-        } else if (hit) {
-          this.lastFistHitTs = fistNow
-          this.audio.play('punch')
-          this.hitFlash = 1
-          this.spawnParticles(hzx, hzy)
-          // Weave landed while the window was on target — break the green box apart.
-          if (this.cfg.WEAVE_EXPLODE_ENABLED && this.rhythm.isInWeaveWindow(adjTs)) this.spawnWeaveExplosion()
-        } else {
-          this.missFlash = 1
-          if (this.cfg.FIST_SOUND_ON_MISS) this.audio.play('whiff')
-        }
-        break
-      }
-      case EvType.MISC_DAMAGE: {
-        const damage = (ev.data?.damage as number) ?? 0
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          this.rogueDamageTotal += damage
-          if (damage > 0) this.rogueDamageLog.push([now() - this.rogueFightStartTs, damage])
-        } else {
-          this.rhythm.onMiscDamage(damage)
-        }
-        this.lastCombatActivity = ts
-        break
-      }
-      case EvType.LOG_DAMAGE: {
-        const lgNow  = now()
-        const damage = (ev.data?.damage as number) ?? 0
-        const source = (ev.data?.source as 'mainhand' | 'fist' | 'misc' | 'backstab') ?? 'misc'
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          if (!this.rogueInCombat) {
-            this.rogueInCombat = true
-            this.rogueFightStartTs = lgNow
-            this.rogueDamageTotal = 0
-            this.rogueBackstabDamageTotal = 0
-            this.rogueBackstabHits = 0
-            this.rogueBackstabMisses = 0
-            this.rogueDamageLog = []
-            this.backstab.onCombatStart()
-          }
-          this.lastCombatActivity = lgNow
-          this.rogueDamageTotal += damage
-          if (source === 'backstab') {
-            this.rogueBackstabDamageTotal += damage
-            // This is the hybrid-mode path's authoritative backstab-landed signal (see
-            // log-reader's damageOnly comment) — BACKSTAB_ATTACK(hit:true) never fires
-            // here, so the hit count and cooldown reset must happen off this event too.
-            this.rogueBackstabHits++
-            // Capture readiness before onBackstabAttack() unconditionally flips the
-            // state to 'cooldown' — the explosion only fires for a backstab that
-            // landed while actually ready, not a clipped/early attempt.
-            const wasBackstabReady = this.backstab.state === 'ready'
-            this.backstab.onBackstabAttack(lgNow)
-            if (damage > 0) {
-              if (this.cfg.ROGUE_MAX_HIT_TRACKING_ENABLED) {
-                const weaponKey = this.lastKnownMainhand || 'Unknown'
-                const prevMax = this.rogueBackstabMaxByWeapon.get(weaponKey) ?? 0
-                if (damage >= prevMax) {
-                  this.rogueBackstabMaxByWeapon.set(weaponKey, damage)
-                  this.banners.push(new Banner('MAX HIT', '#ffd700', 2500, damage.toLocaleString()))
-                }
-              }
-            }
-            if (this.lastBackstabHitTs > 0 && lgNow - this.lastBackstabHitTs < 200) {
-              this.wuProcFlash = 1
-              this.wuProcLabel = 'Double Backstab'
-              this.wuProcSub   = damage.toLocaleString()
-            }
-            this.lastBackstabHitTs = lgNow
-            this.hitFlash = 1
-            const [hzx, hzy] = this.hzCenter()
-            this.spawnParticles(hzx, hzy)
-            this.audio.play('punch')
-            if (this.cfg.WEAVE_EXPLODE_ENABLED && wasBackstabReady) this.spawnBackstabExplosion()
-          }
-          if (damage > 0) this.rogueDamageLog.push([lgNow - this.rogueFightStartTs, damage])
-          break
-        }
-        this.rhythm.onReturnInRange(lgNow)
-        // Ensure combat is tracked even if ZealReader's COMBAT_START arrives late
-        if (!this.rhythm.inCombat) this.rhythm.onCombatStart(lgNow)
-        this.lastCombatActivity = lgNow
-        // In hybrid/damageOnly tracking mode, mainhand crush hits arrive here as
-        // LOG_DAMAGE(source:'mainhand') instead of a separate MAINHAND_CRUSH event —
-        // Triple/Quadruple Attack detection needs this hook too, or it never fires
-        // for anyone using hybrid tracking.
-        if (source === 'mainhand') this.checkTripleAttack(lgNow)
-        this.rhythm.onLogDamage(damage, source === 'backstab' ? 'misc' : source)
-        break
-      }
-      case EvType.BACKSTAB_ATTACK: {
-        const damage = (ev.data?.damage as number) ?? 0
-        const hit    = (ev.data?.hit as boolean) ?? false
-        if (!this.cfg.ROGUE_MODE_ENABLED) {
-          // Not in Rogue Mode's dedicated backstab UI, but the damage still
-          // needs to count toward normal DPS — mirrors how hybrid mode's
-          // LOG_DAMAGE(source: 'backstab') is handled just above.
-          if (hit && damage > 0) {
-            const bsLogNow = now()
-            this.rhythm.onReturnInRange(bsLogNow)
-            if (!this.rhythm.inCombat) this.rhythm.onCombatStart(bsLogNow)
-            this.lastCombatActivity = bsLogNow
-            this.rhythm.onLogDamage(damage, 'misc')
-          }
-          break
-        }
-        if (ev.data?.target) this.currentTarget = ev.data.target as string
-        const bsNow = now()
-        if (!this.rogueInCombat) {
-          this.rogueInCombat = true
-          this.rogueFightStartTs = bsNow
-          this.rogueDamageTotal = 0
-          this.rogueBackstabDamageTotal = 0
-          this.rogueBackstabHits = 0
-          this.rogueBackstabMisses = 0
-          this.rogueDamageLog = []
-          this.backstab.onCombatStart()
-        }
-        // Capture readiness before onBackstabAttack() unconditionally flips the
-        // state to 'cooldown' — the explosion only fires for a backstab that
-        // landed while actually ready, not a clipped/early attempt.
-        const wasBackstabReady = this.backstab.state === 'ready'
-        this.backstab.onBackstabAttack(bsNow)
-        this.lastCombatActivity = bsNow
-        if (hit) {
-          this.rogueBackstabHits++
-          if (damage > 0) {
-            this.rogueDamageTotal += damage
-            this.rogueBackstabDamageTotal += damage
-            this.rogueDamageLog.push([bsNow - this.rogueFightStartTs, damage])
-
-            // Max-hit tracking: was this the hardest backstab landed this
-            // session with the currently-equipped weapon? User-togglable in Settings.
-            if (this.cfg.ROGUE_MAX_HIT_TRACKING_ENABLED) {
-              const weaponKey = this.lastKnownMainhand || 'Unknown'
-              const prevMax = this.rogueBackstabMaxByWeapon.get(weaponKey) ?? 0
-              if (damage >= prevMax) {
-                this.rogueBackstabMaxByWeapon.set(weaponKey, damage)
-                this.banners.push(new Banner('MAX HIT', '#ffd700', 2500, damage.toLocaleString()))
-              }
-            }
-          }
-          // Double backstab: two landed hits close enough together that they can
-          // only be the same instantaneous proc, not two separate cooldown cycles.
-          // Reuses the Technique of Master Wu proc indicator by the target icon
-          // (visual only — no audio cue for this one).
-          if (this.lastBackstabHitTs > 0 && bsNow - this.lastBackstabHitTs < 200) {
-            this.wuProcFlash = 1
-            this.wuProcLabel = 'Double Backstab'
-            this.wuProcSub   = damage.toLocaleString()
-          }
-          this.lastBackstabHitTs = bsNow
-          this.hitFlash = 1
-          const [hzx, hzy] = this.hzCenter()
-          this.spawnParticles(hzx, hzy)
-          this.audio.play('punch')
-          if (this.cfg.WEAVE_EXPLODE_ENABLED && wasBackstabReady) this.spawnBackstabExplosion()
-        } else {
-          this.rogueBackstabMisses++
-          this.missFlash = 1
-          if (this.cfg.FIST_SOUND_ON_MISS) this.audio.play('whiff')
-        }
-        break
-      }
-      case EvType.CURSOR_BLOCKED:
-        this.audio.play('error')
-        this.banners.push(new Banner('Item on cursor — weapon swap blocked', PAL.weaveText, 3000))
-        break
-      case EvType.OUT_OF_RANGE: {
-        this.rhythm.onOutOfRange(ts)
-        this.banners.push(new Banner('Out of range / no LoS — swing timer desynced', PAL.weaveText, 3000))
-        const t = now()
-        if (this.rhythm.inCombat && t - this.oorLastSoundTs > 1500) {
-          this.oorLastSoundTs = t
-          this.audio.play('out_of_range')
-        }
-        break
-      }
-      case EvType.WEAPON_DETECTED: {
-        const name     = (ev.data?.name     as string)  ?? ''
-        const delay    = (ev.data?.delay    as number)  ?? 20
-        const announce = (ev.data?.announce as boolean) ?? true
-        this.lastKnownMainhand = name
-        this.cfg.BASE_WEAPON_DELAY = delay
-        // Always recompute — this.cfg is a separate instance from the main process's,
-        // synced only through these events, so skipping this on a quiet (non-announce)
-        // re-swap would freeze PUNCH_INTERVAL/GOOD_WINDOW on a stale weapon once both
-        // loadouts in a weave rotation have been announced (see applyMemWeapon in
-        // zeal-reader.ts). Only the banner + calibration reset are announce-gated.
-        const newInterval = this.rhythm.predictedInterval
-        const fistDelay   = this.rhythm.effectiveOffhandDelay
-        this.cfg.GOOD_WINDOW    = Math.max(0.2, newInterval - fistDelay) / 2
-        this.cfg.PUNCH_INTERVAL = newInterval
-        if (announce) {
-          this.rhythm.resetCalibration()
-          this.banners.push(new Banner(`Weapon: ${name}  (delay ${(delay/10).toFixed(1)}s)`, '#5aeb96', 4000))
-        }
-        break
-      }
-      case EvType.OFFHAND_WEAPON_DETECTED: {
-        const name     = (ev.data?.name     as string)  ?? ''
-        const delay    = (ev.data?.delay    as number)  ?? this.cfg.OFFHAND_WEAPON_DELAY
-        const announce = (ev.data?.announce as boolean) ?? true
-        this.applyDynamicWeaveWindow(delay, name)
-        if (announce) this.banners.push(new Banner(`Offhand: ${name}  (delay ${(delay/10).toFixed(1)}s)`, '#5aeb96', 4000))
-        break
-      }
-      case EvType.WARNING_BANNER: {
-        const message = (ev.data?.message as string) ?? ''
-        const color = (ev.data?.level as string) === 'info' ? '#5aa8eb' : '#eb5a5a'
-        this.banners.push(new Banner(message, color, 6000))
-        break
-      }
-      case EvType.HASTE_DETECTED: {
-        const hastePct = (ev.data?.haste_pct as number) ?? 0
-        this.trackHasteChange(hastePct)
-        this.cfg.HASTE_PCT = hastePct
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          this.backstab.onHasteChanged(hastePct)
-          break
-        }
-        const interval = (ev.data?.interval  as number) ?? this.rhythm.predictedInterval
-        this.cfg.PUNCH_INTERVAL = interval
-        const fistDelay   = this.rhythm.effectiveOffhandDelay
-        this.cfg.GOOD_WINDOW = Math.max(0.2, interval - fistDelay) / 2
-        this.rhythm.resetCalibration()
-        this.hasteCalibrated = false
-        this.audio.play('combat_start')
-        this.banners.push(new Banner(`Haste sync: ${interval.toFixed(2)}s  (${hastePct.toFixed(0)}% haste)`, '#5aeb96', 4000))
-        break
-      }
-      case EvType.WEAVE_SIGNAL: {
-        const offhandDelay = (ev.data?.offhandDelay as number) ?? this.cfg.OFFHAND_WEAPON_DELAY
-        this.applyDynamicWeaveWindow(offhandDelay)
-        const fistNow = now()
-        const adjTs   = fistNow - this.cfg.LATENCY_COMPENSATION * 1000
-        const isClip  = this.rhythm.onFistAttack(adjTs, 0, false, fistNow)
-        this.lastCombatActivity = ts
-        this.consecutiveCrushesWithoutFist = 0
-        this.lastFistAttackTs = fistNow
-        if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
-        if (isClip) {
-          this.clipWarn = 1
-          this.audio.play('error')
-        } else {
-          this.missFlash = 1
-          if (this.cfg.FIST_SOUND_ON_MISS) {
-            setTimeout(() => {
-              if (now() - this.lastFistHitTs > 300) this.audio.play('whiff')
-            }, 150)
-          }
-        }
-        break
-      }
-      case EvType.DISC_TIMER: {
-        const rem = (ev.data?.remainingSec as number) ?? 0
-        this.discReadyAt = rem > 0 ? now() + rem * 1000 : 0
-        break
-      }
-      case EvType.BUFF_CHANGED: {
-        const buff   = ev.data?.buff   as string
-        const active = ev.data?.active as boolean
-        if (buff === 'avatar') {
-          this.avatarActive = active
-          if (this.rhythm.inCombat) {
-            // Only (re)start the timer if it wasn't already running — a duplicate
-            // "active" event (buff refreshed/recast before it faded) must not reset
-            // the start time, or all time accumulated since the original cast is lost.
-            if (active) { if (this.avatarFightStart === null) this.avatarFightStart = now() }
-            else if (this.avatarFightStart !== null) { this.avatarFightMs += now() - this.avatarFightStart; this.avatarFightStart = null }
-          }
-          if (active) { this.banners.push(new Banner('Avatar ON', '#a855f7', 4000)); this.audio.playFileSound('avatar') }
-        }
-        if (buff === 'savagery') {
-          this.savageryActive = active
-          const variant = (ev.data?.variant as 'savagery' | 'ferocity') ?? this.savageryVariant
-          this.savageryVariant = variant
-          if (this.rhythm.inCombat) {
-            if (active) { if (this.savageryFightStart === null) this.savageryFightStart = now() }
-            else if (this.savageryFightStart !== null) { this.savageryFightMs += now() - this.savageryFightStart; this.savageryFightStart = null }
-          }
-          if (active) {
-            const label = variant === 'ferocity' ? 'Ferocity ON' : 'Savagery ON'
-            this.banners.push(new Banner(label, '#f97316', 4000)); this.audio.playFileSound('savagery')
-          }
-        }
-        if (buff === 'innerflame') {
-          const t = now()
-          this.innerflameUntil = active ? t + 12000 : 0
-          if (active) { this.discReadyAt = t + computeDiscReuseSeconds('innerflame', this.cfg.CHARACTER_LEVEL) * 1000 }
-          if (this.rhythm.inCombat) {
-            if (active) {
-              if (this.innerflameFlightStart === null) this.innerflameFlightStart = t
-              this.rhythm.disciplinesUsed.add('innerflame')
-            }
-            else if (this.innerflameFlightStart !== null) { this.innerflameFlightMs += t - this.innerflameFlightStart; this.innerflameFlightStart = null }
-          }
-        }
-        if (buff === 'whirlwind') {
-          const t = now()
-          this.whirlwindUntil = active ? t + 12000 : 0
-          if (active) {
-            this.discReadyAt = t + computeDiscReuseSeconds('whirlwind', this.cfg.CHARACTER_LEVEL) * 1000
-            this.banners.push(new Banner('Whirlwind', '#c084fc', 3000))
-            if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add('whirlwind')
-          }
-        }
-        if (buff === 'stonestance') {
-          const t = now()
-          this.stonestanceUntil = active ? t + 12000 : 0
-          if (active) {
-            this.discReadyAt = t + computeDiscReuseSeconds('stonestance', this.cfg.CHARACTER_LEVEL) * 1000
-            this.banners.push(new Banner('Stonestance', '#9ca3af', 3000))
-            if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add('stonestance')
-          }
-        }
-        break
-      }
-      case EvType.BANDOLIER_CHANGED: {
-        const isWeaveSet    = (ev.data?.isWeaveSet as boolean) ?? false
-        const isBackstabSet = (ev.data?.isBackstabSet as boolean) ?? false
-        this.weaveBandolierActive = isWeaveSet
-        if (this.cfg.ROGUE_MODE_ENABLED) {
-          this.backstab.onBandolierChanged(isBackstabSet)
-          break
-        }
-        // Inferred DW mode: arm the no-roll timer when the weave bandolier loads and
-        // the swap falls inside the current weave window.
-        if (isWeaveSet && this.cfg.INFERRED_DW_CHECKS
-            && this.rhythm.inCombat && this.rhythm.isInWeaveWindow(ts)) {
-          this.dwPendingTs = ts
-          this.rhythm.noteInferredWeaveAttempt()
-        }
-        break
-      }
-      case EvType.EVADE_USED: {
-        const kind    = (ev.data?.kind as 'hide' | 'evade') ?? 'hide'
-        const success = (ev.data?.success as boolean) ?? false
-        const wasReady = this.evade.state === 'ready'
-        const cooldownMs = Math.max(1000, (7 - this.cfg.ROGUE_HASTENED_STEALTH_RANK) * 1000)
-        this.evade.onAbilityUsed(ts, cooldownMs)
-        if (this.cfg.ROGUE_MODE_ENABLED && this.cfg.ROGUE_EVADE_TRACKING_ENABLED) {
-          const label = kind === 'hide'
-            ? (success ? 'Hidden' : 'Hide Failed')
-            : (success ? 'Evaded' : 'Evade Failed')
-          this.banners.push(new Banner(label, success ? PAL.evadeText : PAL.textDim, 2000))
-          if (this.cfg.WEAVE_EXPLODE_ENABLED && wasReady) this.spawnEvadeExplosion()
-        }
-        break
-      }
-      case EvType.STATS_UPDATE: {
-        const atk = ev.data?.atkRating as number | undefined
-        if (atk != null) this.lastKnownAtkRating = atk
-        break
-      }
-      case EvType.CRIT_HIT: {
-        const damage = (ev.data?.damage as number) ?? 0
-        const target = (ev.data?.target as string) || this.currentTarget
-        const big = damage > this.cfg.CRIT_DAMAGE_THRESHOLD
-        // A crit notification line immediately follows the backstab damage
-        // line in the log, so a crit arriving right after a landed backstab
-        // is that backstab critting — distinguish it from a standard-swing crit.
-        const isBackstabCrit = this.cfg.ROGUE_MODE_ENABLED &&
-          this.lastBackstabHitTs > 0 && now() - this.lastBackstabHitTs < 400
-        if (big) {
-          this.audio.playFileSound('epic', true)
-          this.banners.push(new Banner('Monster Crit', '#ff4444', 3000, damage.toLocaleString()))
-          this.recordHit(this.topCrits, damage, target)
-        } else if (this.cfg.SHOW_ALL_CRITS) {
-          this.audio.playFileSound('hit_tick', true)
-          this.banners.push(new Banner('Crit', isBackstabCrit ? '#ff4444' : '#ffffff', 2000, damage.toLocaleString()))
-        }
-        break
-      }
-      case EvType.WU_PROC: {
-        const roundTotalDamage = (ev.data?.roundTotalDamage as number) ?? 0
-        const extraHits = (ev.data?.extraHits as { skill: string; damage: number }[]) ?? []
-        this.wuProcFlash = 1
-        this.wuProcLabel = `Wu +${extraHits.length}`
-        this.wuProcSub   = roundTotalDamage.toLocaleString()
-        // Notification always shows (even an all-miss round), but the sound
-        // cue only fires once the round clears the configured damage floor.
-        if (roundTotalDamage >= this.cfg.WU_DAMAGE_THRESHOLD && Math.random() * 100 < this.cfg.WU_PROC_CHANCE) {
-          this.audio.playRandomKungfu()
-        }
-        break
-      }
-      case EvType.MOB_ENRAGED: {
-        if (this.cfg.ENRAGE_ALERT_MODE === 'off') break
-        const mobName = (ev.data?.mobName as string) ?? ''
-        const key = mobName.toLowerCase()
-        const isCurrentTarget = key === this.currentTarget.toLowerCase()
-        // Hybrid mode runs two log readers over the same file, which can emit
-        // this event twice for the same line — suppress an immediate repeat
-        // for the same mob so the warning doesn't double-fire.
-        const duplicate = key === this.lastEnrageAlertMob && now() - this.lastEnrageAlertTs < 1000
-        if (isCurrentTarget && !duplicate) {
-          this.lastEnrageAlertMob = key
-          this.lastEnrageAlertTs  = now()
-          this.banners.push(new Banner('⚠ ENRAGED', '#ff4444', 4000))
-          if (this.cfg.ENRAGE_ALERT_MODE === 'voice') this.audio.playFileSoundDebounced('enraged', this.cfg.ENRAGE_AUDIO_DEBOUNCE_MS, true)
-          else if (this.cfg.ENRAGE_ALERT_MODE === 'beep') this.audio.playForceDebounced('enrage', this.cfg.ENRAGE_AUDIO_DEBOUNCE_MS)
-        }
-        break
-      }
-      case EvType.MOB_ROOTED: {
-        if (this.cfg.ROOT_ALERT_MODE === 'off') break
-        const mobName = (ev.data?.mobName as string) ?? ''
-        const key = mobName.toLowerCase()
-        const isCurrentTarget = key === this.currentTarget.toLowerCase()
-        // Hybrid mode runs two log readers over the same file, which can emit
-        // this event twice for the same line — suppress an immediate repeat
-        // for the same mob so the banner doesn't double-fire.
-        const duplicate = key === this.lastRootAlertMob && now() - this.lastRootAlertTs < 1000
-        if (isCurrentTarget && !duplicate) {
-          this.lastRootAlertMob = key
-          this.lastRootAlertTs  = now()
-          this.banners.push(new Banner('🌿 ROOTED', '#8bc34a', 4000))
-          this.audio.playFileSoundDebounced('rooted', this.cfg.ROOT_AUDIO_DEBOUNCE_MS, true)
-        }
-        break
-      }
-      case EvType.MOB_TASHED: {
-        if (this.cfg.TASH_ALERT_MODE === 'off') break
-        const mobName = (ev.data?.mobName as string) ?? ''
-        const key = mobName.toLowerCase()
-        const isCurrentTarget = key === this.currentTarget.toLowerCase()
-        // Hybrid mode runs two log readers over the same file, which can emit
-        // this event twice for the same line — suppress an immediate repeat
-        // for the same mob so the banner doesn't double-fire.
-        const duplicate = key === this.lastTashAlertMob && now() - this.lastTashAlertTs < 1000
-        if (isCurrentTarget && !duplicate) {
-          this.lastTashAlertMob = key
-          this.lastTashAlertTs  = now()
-          this.banners.push(new Banner('🔮 TASHED', '#b388ff', 4000))
-          this.audio.playFileSoundDebounced('tashed', this.cfg.TASH_AUDIO_DEBOUNCE_MS, true)
-        }
-        break
-      }
-      case EvType.MOB_SLOWED: {
-        if (this.cfg.SLOW_ALERT_MODE === 'off') break
-        const mobName = (ev.data?.mobName as string) ?? ''
-        const key = mobName.toLowerCase()
-        const isCurrentTarget = key === this.currentTarget.toLowerCase()
-        // Hybrid mode runs two log readers over the same file, which can emit
-        // this event twice for the same line — suppress an immediate repeat
-        // for the same mob so the banner doesn't double-fire.
-        const duplicate = key === this.lastSlowAlertMob && now() - this.lastSlowAlertTs < 1000
-        if (isCurrentTarget && !duplicate) {
-          this.lastSlowAlertMob = key
-          this.lastSlowAlertTs  = now()
-          this.banners.push(new Banner('🐌 SLOWED', '#42a5f5', 4000))
-          this.audio.playFileSoundDebounced('slowed', this.cfg.SLOW_AUDIO_DEBOUNCE_MS, true)
-        }
-        break
-      }
-      case EvType.MOB_SNARED: {
-        if (this.cfg.SNARE_ALERT_MODE === 'off') break
-        const mobName = (ev.data?.mobName as string) ?? ''
-        const key = mobName.toLowerCase()
-        const isCurrentTarget = key === this.currentTarget.toLowerCase()
-        // Hybrid mode runs two log readers over the same file, which can emit
-        // this event twice for the same line — suppress an immediate repeat
-        // for the same mob so the banner doesn't double-fire.
-        const duplicate = key === this.lastSnareAlertMob && now() - this.lastSnareAlertTs < 1000
-        if (isCurrentTarget && !duplicate) {
-          this.lastSnareAlertMob = key
-          this.lastSnareAlertTs  = now()
-          this.banners.push(new Banner('🕸 SNARED', '#26a69a', 4000))
-          this.audio.playFileSoundDebounced('snared', this.cfg.SNARE_AUDIO_DEBOUNCE_MS, true)
-        }
-        break
-      }
-    }
-  }
-
-  handleKey(key: string): void {
-    switch (key) {
-      case 'Escape': window.electronAPI?.quit(); break
-      case ' ': this.gradeScreen?.dismiss(); break
-      case 'm': case 'M': this.audio.toggle(); break
-      case 'ArrowUp':   this.rhythm.adjustInterval(+0.25); break
-      case 'ArrowDown': this.rhythm.adjustInterval(-0.25); break
-      case 'r': case 'R': this.resetTrack(); break
-      case 'v': case 'V': this.copyToClipboard(); break
-    }
-  }
-
-  /** Called when the player's configured weave key is pressed (global hook via main process).
-   *  Plays an audio confirmation and scores the attempt in the rhythm engine, so a
-   *  dual-wield roll failure (nothing in the log) still counts toward keystroke grading. */
-  handleWeaveKeyPressed(ts: number): void {
-    if (!this.rhythm.inCombat) return
-    if (this.cfg.KEYSTROKE_GRADING) {
-      const [hit] = this.rhythm.registerClick(ts)
-      // Arm DW timer from key press only when not using inferred bandolier detection
-      if (hit && !this.cfg.INFERRED_DW_CHECKS) this.dwPendingTs = ts
-    } else {
-      // Log-grading mode: record keystroke; if it lands in window, arm the DW timer
-      if (this.rhythm.noteKeystrokeInWindow(ts) && !this.cfg.INFERRED_DW_CHECKS) this.dwPendingTs = ts
-    }
-  }
-
-  testDwRollFail(): void {
-    this.dwRollFlash = 1
-    this.audio.play('dw_ok')
-  }
-
-  resetTrack(): void {
-    if (this.rhythm.inCombat) this.rhythm.onCombatEnd(now())
-    this.postCombatGlideUntil = 0
-    this.gradeScreen = null
-    this.lastGradeResult = null
-    this.combatStartTs = 0
-    this.swingTimerEverValid = false
-    this.dwPendingTs = 0
-  }
-
-  /** Called when Rogue Mode is toggled on/off mid-session (Settings or tray) so
-   *  state starts clean regardless of whether a fight is in progress. */
-  resetRogueMode(): void {
-    this.rogueInCombat = false
-    this.rogueDamageTotal = 0
-    this.rogueBackstabDamageTotal = 0
-    this.rogueBackstabHits = 0
-    this.rogueBackstabMisses = 0
-    this.rogueDamageLog = []
-    this.rogueSummaryScreen = null
-    this.backstab = new BackstabTimer(this.cfg.ROGUE_SWAP_WARN_MS)
-  }
-
-  private finishRogueFight(mobName: string): void {
-    this.rogueInCombat = false
-    this.backstab.onCombatEnd()
-    this.audio.play('combat_end')
-    const fightDuration = Math.max(1, now() - this.rogueFightStartTs)
-    const seconds = fightDuration / 1000
-    this.rogueSummaryScreen = new RogueSummaryScreen({
-      mobName,
-      fightDuration,
-      netDps:      this.rogueDamageTotal / seconds,
-      backstabDps: this.rogueBackstabDamageTotal / seconds,
-      hits:        this.rogueBackstabHits,
-      misses:      this.rogueBackstabMisses,
-      bestOneSecondDamage: bestWindowDamage(this.rogueDamageLog, 1000),
-    })
-  }
-
-  private recordHit(list: HitRecord[], damage: number, target: string): void {
-    const date = new Date().toLocaleString('en-US', {
-      month: 'numeric', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', hour12: false,
-    })
-    list.push({ damage, target: target || 'Unknown', date })
-    list.sort((a, b) => b.damage - a.damage)
-    if (list.length > 10) list.length = 10
-    window.electronAPI?.sendTopRecords(this.topCrits, this.topHugeRounds)
-  }
-
-  private pushHistory(result: GradeResult): void {
-    this.fightHistory.unshift(result)
-    if (this.fightHistory.length > 5) this.fightHistory.length = 5
-    const entries = this.fightHistory.map(r => {
-      const mob    = r.mobName || 'Unknown'
-      const weaved = r.keystrokeGrading ? r.keystrokeRoundsWeaved : r.roundsWeaved
-      const reactShort = r.avgReactionMs != null ? `${r.avgReactionMs.toFixed(0)}ms` : '—'
-      const reactFull  = r.avgReactionMs != null ? ` | Avg reaction: ${r.avgReactionMs.toFixed(0)}ms` : ''
-      const label = `${r.grade}  ${weaved}/${r.totalRounds} rnds  ${r.weaveAttempts}att/${r.weaveLanded}hit  +${r.addedDps.toFixed(0)}dps  ${reactShort}  [${mob}]`
-      const full  = `Basketweaver: ${r.grade} ${weaved}/${r.totalRounds} rounds weaved${r.keystrokeGrading ? ' (key)' : ''} | ` +
-        `Bonus attacks: ${r.weaveAttempts} attempts ${r.weaveLanded} landed | ` +
-        `Added DPS: ${r.addedDps.toFixed(0)}${reactFull}`
-      return { label, full }
-    })
-    window.electronAPI?.sendFightHistory(entries)
-  }
-
-  private sendLeaderboardRecord(result: GradeResult): void {
-    if (result.fightDuration < 10_000) return
-    const record: EncounterRecord = {
-      grade:                    result.grade,
-      mobName:                  result.mobName,
-      pctInGreen:               result.pctInGreen,
-      roundsWeaved:             result.roundsWeaved,
-      keystrokeRoundsWeaved:    result.keystrokeRoundsWeaved,
-      totalRounds:              result.totalRounds,
-      weaveAttempts:            result.weaveAttempts,
-      weaveLanded:              result.weaveLanded,
-      keystrokeGrading:         result.keystrokeGrading,
-      totalFistDamage:          result.totalFistDamage,
-      fightDuration:            result.fightDuration,
-      addedDps:                 result.addedDps,
-      totalDps:                 result.totalDps,
-      totalDamage:              result.totalDamage,
-      avgReactionMs:            result.avgReactionMs,
-      id:                       crypto.randomUUID(),
-      timestamp:                Date.now(),
-      characterName:            this.cfg.LEADERBOARD_CHARACTER_NAME,
-      characterClass:           this.cfg.ROGUE_MODE_ENABLED ? 'Rogue' : 'Monk',
-      serverName:               'Project Quarm',
-      appVersion:               '',   // stamped authoritatively by the main process
-      weapons: {
-        mainhand: this.lastKnownMainhand || 'Unknown',
-        offhand:  this.cfg.OFFHAND_WEAPON_NAME || 'Unknown',
-      },
-      atkRating:       this.lastKnownAtkRating,
-      hastePct:        this.displayHastePct,
-      engagedMs:       result.engagedMs,
-      outOfRangeMs:    result.outOfRangeMs,
-      disciplinesUsed: Array.from(this.rhythm.disciplinesUsed),
-      buffsActive: this.flushBuffs(result.fightDuration),
-      dpsSamples: this.rhythm.getDpsSamples(),
-    }
-    window.electronAPI?.sendLeaderboardRecord(record)
-  }
-
-  /** Close the current haste segment and open a new one at `newHaste`.
-   *  Called whenever HASTE_PCT is about to change so the weighted-time buffer
-   *  captures how long the previous value actually held. */
-  private trackHasteChange(newHaste: number): void {
-    const t = now()
-    if (this.hasteSegStart !== null) {
-      this.hasteFightWeightedMs += this.hasteSegValue * (t - this.hasteSegStart)
-    }
-    this.hasteSegStart = t
-    this.hasteSegValue = newHaste
-  }
-
-  /** Time-weighted average haste% across the current (or just-ended) fight.
-   *  Falls back to the instantaneous HASTE_PCT before the first combat start. */
-  private get displayHastePct(): number {
-    if (this.combatStartTs <= 0) return this.cfg.HASTE_PCT
-    const t = now()
-    const elapsed = t - this.combatStartTs
-    if (elapsed <= 0) return this.cfg.HASTE_PCT
-    const weighted = this.hasteSegStart !== null
-      ? this.hasteFightWeightedMs + this.hasteSegValue * (t - this.hasteSegStart)
-      : this.hasteFightWeightedMs
-    return weighted / elapsed
-  }
-
-  /** EQ clears nearly all buffs on death — the game doesn't always print a
-   *  "fades" line for each one, so without this the overlay's own tracked
-   *  state (and its header pills/banners) would keep showing Avatar/Savagery
-   *  active after a death that actually stripped them. Flushes any in-progress
-   *  fight-time accumulation first, same as a normal active:false would. */
-  private clearDisciplineBuffs(): void {
-    const t = now()
-    if (this.avatarActive) {
-      this.avatarActive = false
-      if (this.avatarFightStart !== null) { this.avatarFightMs += t - this.avatarFightStart; this.avatarFightStart = null }
-    }
-    if (this.savageryActive) {
-      this.savageryActive = false
-      if (this.savageryFightStart !== null) { this.savageryFightMs += t - this.savageryFightStart; this.savageryFightStart = null }
-    }
-    if (this.innerflameUntil > 0) {
-      this.innerflameUntil = 0
-      if (this.innerflameFlightStart !== null) { this.innerflameFlightMs += t - this.innerflameFlightStart; this.innerflameFlightStart = null }
-    }
-    this.whirlwindUntil = 0
-    this.stonestanceUntil = 0
-  }
-
-  private flushBuffs(fightDuration: number): { avatar: number; savagery: number; innerflame: number } {
-    const endNow = now()
-    const flush = (start: number | null, accum: number) =>
-      start !== null ? accum + (endNow - start) : accum
-    const frac = (ms: number) => Math.min(1, ms / Math.max(1, fightDuration))
-    return {
-      avatar:     frac(flush(this.avatarFightStart,      this.avatarFightMs)),
-      savagery:   frac(flush(this.savageryFightStart,    this.savageryFightMs)),
-      innerflame: frac(flush(this.innerflameFlightStart, this.innerflameFlightMs)),
-    }
-  }
-
-  /** Monk Triple/Quadruple Attack detection: flags when 3 (or 4) mainhand-crush
-   *  hits land within a single 100ms round. Offhand/dual-wield swings never
-   *  reach this — they arrive as separate FIST_ATTACK events — and ripostes
-   *  never reach this either, since log-reader excludes them before a
-   *  MAINHAND_CRUSH event is ever emitted. On the 3rd hit we wait one more
-   *  window before declaring Triple, so a 4th hit arriving just after can still
-   *  escalate the flash to Quadruple instead of firing both.
-   *
-   *  The round is a hard 100ms cap from its *first* hit, not a sliding gap
-   *  filter — a chain of hits each <100ms apart but spanning well past 100ms
-   *  total is not one round, it's several, so it must never roll an old hit
-   *  forward into the window used to judge a newer one. */
-  private checkTripleAttack(hitTs: number): void {
-    if (!this.cfg.TRIPLE_ATTACK_DETECTION_ENABLED) return
-    const WINDOW_MS = 100
-    if (this.multiAttackHits.length === 0 || hitTs - this.multiAttackRoundStart > WINDOW_MS) {
-      this.multiAttackHits = []
-      this.multiAttackRoundStart = hitTs
-    }
-    this.multiAttackHits.push(hitTs)
-    if (this.multiAttackHits.length >= 4) {
-      if (this.multiAttackFlushTimer !== null) { clearTimeout(this.multiAttackFlushTimer); this.multiAttackFlushTimer = null }
-      this.quadAttackFlash = 1
-      this.multiAttackHits = []
-      return
-    }
-    if (this.multiAttackHits.length === 3 && this.multiAttackFlushTimer === null) {
-      this.multiAttackFlushTimer = setTimeout(() => {
-        this.multiAttackFlushTimer = null
-        if (this.multiAttackHits.length === 3) {
-          this.tripleAttackFlash = 1
-          this.multiAttackHits = []
-        }
-      }, WINDOW_MS)
-    }
-  }
-
-  private copyToClipboard(): void {
-    const r = this.lastGradeResult ?? this.rhythm.makeGrade()
-    const weaved  = r.keystrokeGrading ? r.keystrokeRoundsWeaved : r.roundsWeaved
-    const react   = r.avgReactionMs !== null ? ` | Avg reaction: ${r.avgReactionMs.toFixed(0)}ms` : ''
-    const text = `Basketweaver: ${r.grade} ${weaved}/${r.totalRounds} rounds weaved${r.keystrokeGrading ? ' (key)' : ''} | ` +
-      `Bonus attacks: ${r.weaveAttempts} attempts ${r.weaveLanded} landed | ` +
-      `Added DPS: ${r.addedDps.toFixed(0)}` + react
-    navigator.clipboard.writeText(text).then(() => {
-      this.copyFlash = { text: 'Copied!', color: '#5aeb96', born: now() }
-    }).catch(() => {
-      this.copyFlash = { text: 'Clipboard error!', color: '#ff4040', born: now() }
-    })
-  }
-
-  applyTargetPosition(pct: number): void {
-    this.cfg.TARGET_POSITION_PCT = pct
-    this.cfg.HIT_ZONE_X = Math.max(10, Math.trunc(this.cfg.WINDOW_WIDTH * pct / 100))
-    this.computeLayout()
-  }
-
-  toggleLaneLines(): void { this.cfg.LANE_LINES = !this.cfg.LANE_LINES }
-  toggleFistMissSound(): void { this.cfg.FIST_SOUND_ON_MISS = !this.cfg.FIST_SOUND_ON_MISS }
-  toggleDynamicWeaving(): void { this.cfg.DYNAMIC_WEAVING = !this.cfg.DYNAMIC_WEAVING }
-  toggleOffhandTimer(): void { this.cfg.SHOW_OFFHAND_TIMER = !this.cfg.SHOW_OFFHAND_TIMER }
-  toggleHighContrast(): void { /* refined style does not use HC mode — see HighContrastOverlay */ }
-
-  /** Dynamic Weave Windows — update offhand delay and immediately recalculate
-   *  the safe weave window width (visual + scoring) using the post-haste value. */
-  applyDynamicWeaveWindow(delayTenths: number, name = ''): void {
-    if (!this.cfg.DYNAMIC_WEAVING) return
-    this.cfg.OFFHAND_WEAPON_DELAY = delayTenths
-    this.cfg.OFFHAND_WEAPON_NAME  = name
-    const effectiveDelay = delayTenths / 10 / (1 + this.cfg.HASTE_PCT / 100)
-    const autoWidth = Math.max(0.1, this.cfg.PUNCH_INTERVAL - effectiveDelay)
-    const baseWidth = this.cfg.WEAVE_WINDOW_MS > 0
-      ? Math.min(this.cfg.WEAVE_WINDOW_MS / 1000, autoWidth)
-      : autoWidth
-    this.cfg.GOOD_WINDOW = baseWidth / 2
-  }
-
-  private clearRapidAttackMute(): void {
-    this.audioMutedRapidAttack = false
-    this.consecutiveCrushesWithoutFist = 0
-    this.audio.setTemporaryMute(false)
-  }
-
-  private spawnParticles(x: number, y: number): void {
+  protected override spawnParticles(x: number, y: number): void {
     for (let i = 0; i < 10; i++) {
       const ang = Math.random() * Math.PI * 2
       const spd = 50 + Math.random() * 80
@@ -1331,8 +110,11 @@ export class RefinedOverlay {
    *  fill fades out over WEAVE_FADE_MS. Triggered when a weave lands while the
    *  window is on target. Shares the same trigger point for both standard and
    *  dynamic weaving since both route through FIST_ATTACK + isInWeaveWindow(). */
-  private spawnWeaveExplosion(): void {
-    const r = this.computeActiveWeaveBoxRect(now())
+  protected override spawnWeaveExplosion(): void {
+    // Box as it was drawn just before this swing; if that box had already ended (e.g. a second
+    // weave swing in the round), fall back to the round's undelayed box so a hit in the green
+    // window always explodes.
+    const r = this.computeActiveWeaveBoxRect(now(), this.prevFistAttackTs) ?? this.computeActiveWeaveBoxRect(now(), 0)
     if (!r) return
     this.weaveFadeAnchorSwingTime = r.swingTime
     this.weaveBoxExplodeTs = now()
@@ -1347,7 +129,7 @@ export class RefinedOverlay {
    *  which resets backstab.readyAt to the *next* cycle — recomputing the box from
    *  that mutated state would spawn the explosion off at the next cycle's starting
    *  position (the far edge of the track) instead of where the box actually was. */
-  private spawnBackstabExplosion(): void {
+  protected override spawnBackstabExplosion(): void {
     const windowMs = this.cfg.ROGUE_BACKSTAB_WINDOW_MS
     const speed = this.runway / Math.max(1, this.backstab.cooldownMsValue)
     const bw = Math.max(3, speed * windowMs)
@@ -1362,7 +144,7 @@ export class RefinedOverlay {
 
   /** Evade-strip equivalent of spawnBackstabExplosion() — pops the evade/hide
    *  cooldown strip when the ability is used while it was actually ready. */
-  private spawnEvadeExplosion(): void {
+  protected override spawnEvadeExplosion(): void {
     const w = this.canvas.width
     const hy = this.highwayY
     const r = { x: 0, y: hy, w, h: EVADE_STRIP_H }
@@ -1373,7 +155,7 @@ export class RefinedOverlay {
   /** Sample fragments from all 4 edges of a box so it reads as the border
    *  breaking apart, not a burst from the center. Shared by both the weave
    *  window and Rogue Mode's backstab/evade window explosions. */
-  private spawnBoxShards(r: { x: number; y: number; w: number; h: number }, kind: 'weave' | 'backstab' | 'evade'): void {
+  protected spawnBoxShards(r: { x: number; y: number; w: number; h: number }, kind: 'weave' | 'backstab' | 'evade'): void {
     const edges: Array<() => { x: number; y: number; nx: number; ny: number }> = [
       () => ({ x: r.x + Math.random() * r.w, y: r.y,         nx: 0,  ny: -1 }),  // top
       () => ({ x: r.x + Math.random() * r.w, y: r.y + r.h,   nx: 0,  ny: 1  }),  // bottom
@@ -1396,130 +178,8 @@ export class RefinedOverlay {
     }
   }
 
-  // ── Update loop ─────────────────────────────────────────────
-  private update(dt: number): void {
-    const t = now()
-    this.targetSpeed = this.runway / (4 * this.cfg.PUNCH_INTERVAL * 1000)
-    if (this.speed === 0) this.speed = this.targetSpeed
-    else this.speed += (this.targetSpeed - this.speed) * Math.min(1, dt * 12)
-
-    if (this.cfg.ROGUE_MODE_ENABLED) {
-      if (this.rogueInCombat && this.lastCombatActivity > 0
-          && t - this.lastCombatActivity > COMBAT_IDLE_TIMEOUT_MS) {
-        this.finishRogueFight('')
-        this.lastCombatActivity = 0
-      }
-      this.backstab.update(t)
-      this.evade.update(t)
-      if (this.backstab.shouldPromptSwapIn && !this.backstab.swapInPromptShown) {
-        this.backstab.swapInPromptShown = true
-        this.banners.push(new Banner('Swap to BACKSTAB weapon!', PAL.weaveText, 2500))
-      }
-      if (this.backstab.shouldPromptSwapOut && !this.backstab.swapOutPromptShown) {
-        this.backstab.swapOutPromptShown = true
-        this.banners.push(new Banner('Swap back to DPS weapon', PAL.weaveText, 2500))
-      }
-    } else {
-      if (this.rhythm.inCombat && this.lastCombatActivity > 0
-          && t - this.lastCombatActivity > COMBAT_IDLE_TIMEOUT_MS) {
-        this.postCombatGlideUntil = t + 3000
-        this.postCombatNextSwing  = this.rhythm.nextSwingTime
-        this.postCombatLastCrush  = this.rhythm.lastCrushTime
-        this.postCombatRoundOpen  = this.rhythm.roundOpen
-        const result = this.rhythm.onCombatEnd(t)
-        this.audio.play('combat_end')
-        this.gradeScreen = new GradeScreen(result)
-        this.lastCombatActivity = 0
-      }
-
-      if (this.rhythm.swingTimerValid) this.swingTimerEverValid = true
-      if (this.rhythm.inCombat && !this.rhythm.swingTimerValid
-          && !this.swingTimerEverValid
-          && this.combatStartTs > 0 && t - this.combatStartTs > 5000) this.resetTrack()
-      if (this.audioMutedRapidAttack && t > this.rapidAttackMuteUntil) this.clearRapidAttackMute()
-
-      this.rhythm.update(t)
-      if (this.rhythm.calibrationEvent) {
-        const iv           = this.rhythm.calibrationEvent.interval
-        const derivedHaste = Math.max(0, (this.cfg.BASE_WEAPON_DELAY / 10 / iv - 1) * 100)
-        this.trackHasteChange(derivedHaste)
-        this.cfg.HASTE_PCT      = derivedHaste
-        this.cfg.PUNCH_INTERVAL = iv
-        const fistDelay         = this.rhythm.effectiveOffhandDelay
-        this.cfg.GOOD_WINDOW    = Math.max(0.2, iv - fistDelay) / 2
-        this.hasteCalibrated = true
-        this.banners.push(new Banner(`Auto-calibrated: ${iv.toFixed(2)}s  (${derivedHaste.toFixed(0)}% haste)`, '#ffc844', 3000))
-        this.rhythm.calibrationEvent = null
-      }
-      if (this.rhythm.roundEndDamage !== null) {
-        if (this.rhythm.roundEndDamage > this.cfg.HUGE_ROUND_THRESHOLD && t - this.lastOhSnapTs > 1000) {
-          const rd = this.rhythm.roundEndDamage
-          this.audio.playFileSound('oh_snap', true)
-          this.banners.push(new Banner('Huge Round!!!', '#ffd700', 3000, rd.toLocaleString()))
-          this.recordHit(this.topHugeRounds, rd, this.currentTarget)
-          this.lastOhSnapTs = t
-        }
-        this.rhythm.roundEndDamage = null
-      }
-      // Consume the round-close flag (no longer used for display — timer below handles it)
-      if (this.rhythm.dwRollFailed) this.rhythm.dwRollFailed = false
-
-      // Timer-based DW no-roll: show indicator only after the offhand weapon had enough
-      // time to swing but nothing appeared in the log.
-      if (this.dwPendingTs > 0) {
-        const offhandMs = this.rhythm.effectiveOffhandDelay * 1000 + this.cfg.DW_ROLL_FAIL_DELAY_MS
-        if (t - this.dwPendingTs > offhandMs) {
-          this.dwRollFlash = 1
-          this.audio.play('dw_ok')
-          this.dwPendingTs = 0
-        }
-      }
-    }
-
-    // Decay
-    this.hitFlash    = Math.max(0, this.hitFlash    - dt * 3.5)
-    this.missFlash   = Math.max(0, this.missFlash   - dt * 2)
-    this.clipWarn    = Math.max(0, this.clipWarn    - dt * 2)
-    this.dwRollFlash = Math.max(0, this.dwRollFlash - dt * 1.2)
-    this.wuProcFlash = Math.max(0, this.wuProcFlash - dt * 0.3)
-    this.tripleAttackFlash = Math.max(0, this.tripleAttackFlash - dt * 0.5)
-    this.quadAttackFlash   = Math.max(0, this.quadAttackFlash   - dt * 0.5)
-
-    // Particles
-    for (const p of this.particles) {
-      p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt
-      p.vy += 360 * dt; p.vx *= Math.max(0, 1 - 2 * dt)
-    }
-    this.particles = this.particles.filter(p => p.life < p.ttl)
-
-    // Weave-explosion shards
-    for (const s of this.weaveShards) {
-      s.life += dt; s.x += s.vx * dt; s.y += s.vy * dt
-      s.vy += 280 * dt; s.vx *= Math.max(0, 1 - 1.6 * dt)
-      s.rot += s.vr * dt
-    }
-    this.weaveShards = this.weaveShards.filter(s => s.life < s.ttl)
-
-    this.banners = this.banners.filter(b => !b.expired)
-    if (this.gradeScreen?.expired) this.gradeScreen = null
-    if (this.rogueSummaryScreen?.expired) this.rogueSummaryScreen = null
-
-    // DPS
-    if (t - this.dpsLastUpdate >= 250) {
-      if (this.cfg.ROGUE_MODE_ENABLED) {
-        const elapsed = this.rogueInCombat ? Math.max(0.001, (t - this.rogueFightStartTs) / 1000) : 0
-        this.dpsDisplayTotal = elapsed > 0 ? Math.trunc(this.rogueDamageTotal / elapsed) : 0
-        this.dpsDisplayFist  = elapsed > 0 ? Math.trunc(this.rogueBackstabDamageTotal / elapsed) : 0
-      } else {
-        this.dpsDisplayTotal = Math.trunc(this.rhythm.liveTotalDps)
-        this.dpsDisplayFist  = Math.trunc(this.rhythm.liveDps)
-      }
-      this.dpsLastUpdate = t
-    }
-  }
-
   // ── Draw ────────────────────────────────────────────────────
-  private draw(): void {
+  protected override draw(): void {
     const ctx = this.ctx
     const w = this.canvas.width, h = this.canvas.height
     ctx.clearRect(0,0,w,h)
@@ -1541,7 +201,6 @@ export class RefinedOverlay {
     this.drawWeaveExplosion()
     this.drawMissFlash()
     this.drawClipWarn()
-    this.drawDwRollFail()
     this.drawWuProc()
     this.drawMultiAttackIcon()
     this.drawNoLogNotice()
@@ -1849,7 +508,7 @@ export class RefinedOverlay {
    *  so the explosion can't go stale or silently no-op if the box wasn't (re)drawn
    *  on the exact frame before the hit arrived — it mirrors the same math the
    *  renderer uses for the k=0 / "current round" box, computed on demand. */
-  private computeActiveWeaveBoxRect(t: number): { x: number; y: number; w: number; h: number; swingTime: number } | null {
+  private computeActiveWeaveBoxRect(t: number, lastFistTs = this.lastFistAttackTs): { x: number; y: number; w: number; h: number; swingTime: number } | null {
     const gliding = !this.rhythm.inCombat && t < this.postCombatGlideUntil
     if (!this.rhythm.inCombat && !gliding) return null
     const intervalMs = this.cfg.PUNCH_INTERVAL * 1000
@@ -1871,7 +530,7 @@ export class RefinedOverlay {
 
     let winStart = swingTime
     if (this.cfg.DYNAMIC_WEAVING && this.cfg.WEAVE_WINDOW_MS <= 0) {
-      const offhandReadyTs = this.lastFistAttackTs > 0 ? this.lastFistAttackTs + offhandMs : 0
+      const offhandReadyTs = lastFistTs > 0 ? lastFistTs + offhandMs : 0
       const nextReady = offhandReadyTs > 0 ? offhandReadyTs : t - 1
       winStart = Math.max(swingTime, nextReady)
     }
@@ -2033,52 +692,6 @@ export class RefinedOverlay {
     ctx.restore()
   }
 
-  private drawWeaveWindows(): void {
-    if (!this.rhythm.inCombat || !this.rhythm.swingTimerValid) return
-    const ctx = this.ctx
-    const t = now()
-    const intervalMs = this.cfg.PUNCH_INTERVAL * 1000
-    const offhand    = this.rhythm.effectiveOffhandDelay
-    const weaveSec   = Math.max(0.05, this.cfg.PUNCH_INTERVAL - offhand)
-    const ranks = [
-      { a: 1.00, sa: 0.85 },
-      { a: 0.55, sa: 0.40 },
-      { a: 0.25, sa: 0.20 },
-    ]
-
-    const nextSwing = this.rhythm.roundOpen
-      ? this.rhythm.lastCrushTime + intervalMs
-      : this.rhythm.nextSwingTime
-
-    let firstSwing = nextSwing
-    while (firstSwing - intervalMs > t - intervalMs) firstSwing -= intervalMs
-
-    const w = this.canvas.width
-    const hy = this.highwayY, hh = this.highwayH
-
-    let rank = 0
-    for (let k = 0; rank < 3 && k < 12; k++) {
-      const swingTime = firstSwing + k * intervalMs
-      const weaveEnd  = swingTime + weaveSec * 1000
-      const [x1] = this.projectAt(swingTime, t)
-      const [x2] = this.projectAt(weaveEnd, t)
-      const r = ranks[rank]
-
-      if (x1 > w + 30) break
-      if (x2 < this.hzX - 20) continue
-      const boxY = hy + 10, boxH = hh - 20
-      const bw = Math.max(3, x2 - x1)
-      ctx.fillStyle   = `${PAL.weaveFill}${0.85 * r.a})`
-      ctx.fillRect(x1, boxY, bw, boxH)
-      ctx.strokeStyle = `${PAL.weaveStroke}${r.sa + 0.25})`
-      ctx.lineWidth = 1.25
-      ctx.strokeRect(x1 + 0.5, boxY + 0.5, bw - 1, boxH - 1)
-      ctx.fillStyle = `${PAL.swingBar}${0.98 * r.a})`
-      ctx.fillRect(x1 - 1.5, boxY - 4, 4, boxH + 8)
-      rank++
-    }
-  }
-
   private drawHitZone(): void {
     const ctx = this.ctx
     const [hzx] = this.hzCenter()
@@ -2142,14 +755,21 @@ export class RefinedOverlay {
   }
 
   private drawMissFlash(): void {
-    if (this.missFlash <= 0) return
+    if (this.missFlash <= 0 && this.dwNoRollFlash <= 0) return
     const ctx = this.ctx
     const [hzx] = this.hzCenter()
     const hy = this.highwayY
     ctx.font = '600 9px "JetBrains Mono", monospace'
-    ctx.fillStyle = `${PAL.missText}${this.missFlash})`
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-    ctx.fillText('— missed', hzx + 32, hy + 12)
+    if (this.missFlash > 0) {
+      ctx.fillStyle = `${PAL.missText}${this.missFlash})`
+      ctx.fillText('— missed', hzx + 32, hy + 12)
+    }
+    if (this.dwNoRollFlash > 0) {
+      // Same spot as the miss text: a DW no-roll is a weave that never swung.
+      ctx.fillStyle = `rgba(255,160,0,${Math.min(1, this.dwNoRollFlash)})`
+      ctx.fillText('— DW no roll', hzx + 32, hy + 12)
+    }
     ctx.textAlign = 'left'
   }
 
@@ -2179,24 +799,6 @@ export class RefinedOverlay {
     ctx.textAlign = 'left'
   }
 
-  private drawDwRollFail(): void {
-    if (this.dwRollFlash <= 0) return
-    const ctx = this.ctx
-    const [hzx, hzy] = this.hzCenter()
-    const hy = this.highwayY
-    // Amber/orange expanding ring at the hit zone — distinct from red clip
-    ctx.strokeStyle = `rgba(255,160,0,${this.dwRollFlash * 0.9})`
-    ctx.lineWidth = 2
-    const rr = 6 + (1 - this.dwRollFlash) * 20
-    ctx.beginPath(); ctx.arc(hzx, hzy, rr, 0, Math.PI * 2); ctx.stroke()
-    // Label — offset slightly above the miss text position
-    ctx.font = '600 9px "JetBrains Mono", monospace'
-    ctx.fillStyle = `rgba(255,160,0,${this.dwRollFlash})`
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-    ctx.fillText('DW no roll', hzx + 32, hy - 2)
-    ctx.textAlign = 'left'
-  }
-
   private drawWuProc(): void {
     if (this.wuProcFlash <= 0) return
     const ctx = this.ctx
@@ -2221,9 +823,16 @@ export class RefinedOverlay {
     ctx.textAlign = 'left'
   }
 
+  private wrapCache = new Map<string, string[]>()
   private wrapBannerText(text: string, maxW: number): string[] {
     const ctx = this.ctx
+    // Banners are re-laid-out every frame while visible; the result only depends on text, width and font.
+    const key = `${ctx.font}|${maxW}|${text}`
+    const hit = this.wrapCache.get(key)
+    if (hit) return hit
+    if (this.wrapCache.size > 64) this.wrapCache.clear()
     const out: string[] = []
+    this.wrapCache.set(key, out)
     for (const para of text.split('\n')) {
       let line = ''
       for (const word of para.split(' ')) {
@@ -2476,13 +1085,7 @@ export class RefinedOverlay {
   }
 
   // ── Tiny utils ──────────────────────────────────────────────
-  private rgba(hex: string, a: number): string {
-    if (hex.startsWith('rgba')) return hex
-    const r = parseInt(hex.slice(1, 3), 16)
-    const g = parseInt(hex.slice(3, 5), 16)
-    const b = parseInt(hex.slice(5, 7), 16)
-    return `rgba(${r},${g},${b},${a.toFixed(3)})`
-  }
+  private rgba(hex: string, a: number): string { return rgbaHex(hex, a) }
   private roundRect(x: number, y: number, w: number, h: number, r: number): void {
     const ctx = this.ctx
     ctx.beginPath()

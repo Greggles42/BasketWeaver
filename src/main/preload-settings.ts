@@ -37,16 +37,6 @@ contextBridge.exposeInMainWorld('settingsAPI', {
     ipcRenderer.on('weave-key-learned', (_e, result) => cb(result))
   },
 
-  startWeaveKeyLearn2: (): void =>
-    ipcRenderer.send('weave-key-learn-start-2'),
-
-  cancelWeaveKeyLearn2: (): void =>
-    ipcRenderer.send('weave-key-learn-cancel-2'),
-
-  onWeaveKeyLearned2: (cb: (result: { keycode: number; display: string } | null) => void): void => {
-    ipcRenderer.on('weave-key-learned-2', (_e, result) => cb(result))
-  },
-
   getLogCharacters: (): Promise<string[]> =>
     ipcRenderer.invoke('get-log-characters'),
 
@@ -64,6 +54,15 @@ contextBridge.exposeInMainWorld('settingsAPI', {
 
   exportDebugReport: (): Promise<{ ok: boolean; path?: string; error?: string }> =>
     ipcRenderer.invoke('debug-export'),
+
+  weaveTraceSet: (on: boolean): Promise<{ active: boolean; count: number }> =>
+    ipcRenderer.invoke('weave-trace-set', on),
+
+  weaveTraceStatus: (): Promise<{ active: boolean; count: number }> =>
+    ipcRenderer.invoke('weave-trace-status'),
+
+  weaveTraceExport: (): Promise<{ ok: boolean; path?: string; error?: string; count?: number }> =>
+    ipcRenderer.invoke('weave-trace-export'),
 
   triggerAction: (action: string): void =>
     ipcRenderer.send('settings-action', action),

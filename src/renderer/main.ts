@@ -3,9 +3,11 @@
  * Wires the Overlay to the canvas, keyboard input, and IPC events from main.
  */
 
+import { setTraceRecording } from './weave-trace'
 import { Config } from '../shared/config'
 import type { GameEvent, HitRecord } from '../shared/events'
 import type { DebugEntryInput } from '../shared/debug-monitor-types'
+import type { OverlayCore } from './overlay-core'
 import { RefinedOverlay } from './overlay-refined'
 import { HighContrastOverlay } from './overlay-highcontrast'
 
@@ -18,48 +20,33 @@ declare global {
       onToggleAudio:        (cb: () => void) => void
       onSetTargetPosition:    (cb: (pct: number) => void) => void
       onResetTrack:           (cb: () => void) => void
-      onToggleFistMissSound:    (cb: () => void) => void
       onToggleDynamicWeaving:   (cb: () => void) => void
       onToggleOffhandTimer:     (cb: () => void) => void
-      onToggleLaneLines:        (cb: () => void) => void
       onTogglePin:              (cb: () => void) => void
       onSetClickThrough:        (cb: (enabled: boolean) => void) => void
       onClearBuffs:             (cb: () => void) => void
       onToggleBuffSound:        (cb: () => void) => void
       onToggleRogueMode:        (cb: (enabled: boolean) => void) => void
-      onToggleTripleAttackDetection: (cb: (enabled: boolean) => void) => void
-      onToggleWeaveExplode:          (cb: (enabled: boolean) => void) => void
       onSetOffhandDelay:      (cb: (delay: number, name: string) => void) => void
       onSetVolumes:           (cb: (master: number, proc: number, epic: number, wu: number, debounceMs: number) => void) => void
-      onSetThresholds:        (cb: (critDamage: number, hugeRound: number, wuChance: number, wuDamageThreshold: number) => void) => void
       sendFightHistory:       (fights: { label: string, full: string }[]) => void
       sendTopRecords:         (crits: HitRecord[], hugeRounds: HitRecord[]) => void
-      onSetShowAllCrits:             (cb: (enabled: boolean) => void) => void
-      onSetPositiveAudioInWindow:    (cb: (enabled: boolean) => void) => void
-      onSetDebuffAlerts:             (cb: (modes: { root: 'off' | 'voice'; tash: 'off' | 'voice'; slow: 'off' | 'voice'; snare: 'off' | 'voice'; enrage: 'off' | 'voice' | 'beep' }) => void) => void
-      onSetDebuffAudioDebounce:      (cb: (ms: { root: number; tash: number; slow: number; snare: number; enrage: number }) => void) => void
-      onSetKeystrokeGrading:         (cb: (enabled: boolean) => void) => void
-      onSetWeaveWindowMs:            (cb: (ms: number) => void) => void
-      onSetRogueBackstabWindowMs:    (cb: (ms: number) => void) => void
-      onSetDwRollFailDelayMs:        (cb: (ms: number) => void) => void
-      onSetInferredDwChecks:         (cb: (enabled: boolean) => void) => void
+      onConfigPatch:                 (cb: (patch: Record<string, unknown>) => void) => void
       onSetPunchInterval:            (cb: (interval: number) => void) => void
       onSetBaseWeaponDelay:          (cb: (delay: number) => void) => void
-      onSetCharacterLevel:           (cb: (level: number) => void) => void
       onWeaveKeyPressed:             (cb: (ts: number) => void) => void
       onLeaderboardRank:             (cb: (mobName: string, rank: number) => void) => void
       sendLeaderboardRecord:  (record: unknown) => void
       quit:               () => void
-      selectLog:          () => void
-      resizeWindow:       (w: number, h: number) => void
       moveWindow:         (dx: number, dy: number) => void
       replyStatus:        (inCombat: boolean) => void
-      saveSettings:       () => void
       captureMouse:       () => void
       releaseMouse:       () => void
     }
     debugAPI: {
       logEvent: (entry: DebugEntryInput) => void
+      trace: (entry: unknown) => void
+      onTraceState: (cb: (on: boolean) => void) => void
     }
   }
 }
@@ -79,26 +66,7 @@ initCanvasSize()
 
 const overlayStyle = new URLSearchParams(location.search).get('overlayStyle') ?? 'refined'
 
-const overlay: {
-  start(): void
-  handleGameEvent(ev: GameEvent): void
-  handleKey(key: string): void
-  applyTargetPosition(pct: number): void
-  toggleLaneLines(): void
-  toggleFistMissSound(): void
-  toggleDynamicWeaving(): void
-  toggleOffhandTimer(): void
-  resetTrack(): void
-  resetRogueMode(): void
-  handleWeaveKeyPressed(ts: number): void
-  applyDynamicWeaveWindow(delayTenths: number, name?: string): void
-  readonly audio: import('./audio-manager').AudioManager
-  readonly inCombat: boolean
-  avatarActive: boolean
-  savageryActive: boolean
-  pinned: boolean
-  logSelected: boolean
-} = overlayStyle === 'highcontrast'
+const overlay: OverlayCore = overlayStyle === 'highcontrast'
   ? new HighContrastOverlay(canvas)
   : new RefinedOverlay(canvas)
 
@@ -106,21 +74,24 @@ overlay.start()
 
 // ── IPC → overlay ─────────────────────────────────────────────
 
-window.electronAPI.onGameEvent(ev => overlay.handleGameEvent(ev))
+// Event timestamps are stamped on the MAIN process clock, which a Weave Trace measured ~295ms ahead of this
+// renderer's. Overlay code compares ev.ts with renderer-clock values (weave windows, idle timers), so re-stamp
+// on receipt (IPC latency is a millisecond or two).
+window.electronAPI.onGameEvent(ev => overlay.handleGameEvent({ ...ev, ts: performance.now() }))
 
 window.electronAPI.onLogSelected(p => {
   const filename = p.replace(/\\/g, '/').split('/').pop() ?? ''
   const m = filename.match(/^eqlog_([^_]+)_/)
-  if (m) { Config.LEADERBOARD_CHARACTER_NAME = m[1]; (overlay as any).charName = m[1] }
+  if (m) { Config.LEADERBOARD_CHARACTER_NAME = m[1]; overlay.charName = m[1] }
   overlay.logSelected = true
-  ;(overlay as any).lastLogActivityTs = performance.now()  // reset stale-log timer
-  ;(overlay as any).showBanner?.(`Log: ${filename}`, Config.C_GOOD, 3000)
+  overlay.markLogActive()  // reset stale-log timer
+  overlay.showBanner(`Log: ${filename}`, Config.C_GOOD, 3000)
 })
 
 window.electronAPI.onCharacterDetected(name => {
   if (!name) return
   Config.LEADERBOARD_CHARACTER_NAME = name
-  ;(overlay as any).charName = name
+  overlay.charName = name
 })
 
 window.electronAPI.onToggleAudio(() => {
@@ -136,10 +107,8 @@ window.electronAPI.onResetTrack(() => {
   overlay.resetTrack()
 })
 
-window.electronAPI.onToggleFistMissSound(() => overlay.toggleFistMissSound())
 window.electronAPI.onToggleDynamicWeaving(() => overlay.toggleDynamicWeaving())
 window.electronAPI.onToggleOffhandTimer(() => overlay.toggleOffhandTimer())
-window.electronAPI.onToggleLaneLines(() => overlay.toggleLaneLines())
 // ── Buff sounds — preload wav files ──────────────────────────
 const audio = overlay.audio
 audio.loadFile('avatar',   './sounds/avatar.wav',   0.6)
@@ -168,14 +137,6 @@ window.electronAPI.onToggleBuffSound(() => {
 window.electronAPI.onToggleRogueMode((enabled) => {
   Config.ROGUE_MODE_ENABLED = enabled
   overlay.resetRogueMode()
-})
-
-window.electronAPI.onToggleTripleAttackDetection((enabled: boolean) => {
-  Config.TRIPLE_ATTACK_DETECTION_ENABLED = enabled
-})
-
-window.electronAPI.onToggleWeaveExplode((enabled: boolean) => {
-  Config.WEAVE_EXPLODE_ENABLED = enabled
 })
 
 window.electronAPI.onTogglePin(() => {
@@ -210,56 +171,10 @@ window.electronAPI.onSetVolumes((master, proc, epic, wu, debounceMs) => {
   Config.AUDIO_DEBOUNCE_MS = debounceMs
 })
 
-window.electronAPI.onSetThresholds((critDamage, hugeRound, wuChance, wuDamageThreshold) => {
-  Config.CRIT_DAMAGE_THRESHOLD = critDamage
-  Config.HUGE_ROUND_THRESHOLD  = hugeRound
-  Config.WU_PROC_CHANCE        = wuChance
-  Config.WU_DAMAGE_THRESHOLD   = wuDamageThreshold
-})
+window.debugAPI.onTraceState((on) => setTraceRecording(on))
 
-window.electronAPI.onSetShowAllCrits((enabled) => {
-  Config.SHOW_ALL_CRITS = enabled
-})
-
-window.electronAPI.onSetKeystrokeGrading((enabled) => {
-  Config.KEYSTROKE_GRADING = enabled
-})
-
-window.electronAPI.onSetPositiveAudioInWindow((enabled) => {
-  Config.POSITIVE_AUDIO_IN_WINDOW = enabled
-})
-
-window.electronAPI.onSetDebuffAlerts((modes) => {
-  Config.ROOT_ALERT_MODE   = modes.root
-  Config.TASH_ALERT_MODE   = modes.tash
-  Config.SLOW_ALERT_MODE   = modes.slow
-  Config.SNARE_ALERT_MODE  = modes.snare
-  Config.ENRAGE_ALERT_MODE = modes.enrage
-})
-
-window.electronAPI.onSetDebuffAudioDebounce((ms) => {
-  Config.ROOT_AUDIO_DEBOUNCE_MS   = ms.root
-  Config.TASH_AUDIO_DEBOUNCE_MS   = ms.tash
-  Config.SLOW_AUDIO_DEBOUNCE_MS   = ms.slow
-  Config.SNARE_AUDIO_DEBOUNCE_MS  = ms.snare
-  Config.ENRAGE_AUDIO_DEBOUNCE_MS = ms.enrage
-})
-
-window.electronAPI.onSetWeaveWindowMs((ms) => {
-  Config.WEAVE_WINDOW_MS = ms
-})
-
-window.electronAPI.onSetRogueBackstabWindowMs((ms) => {
-  Config.ROGUE_BACKSTAB_WINDOW_MS = ms
-})
-
-window.electronAPI.onSetDwRollFailDelayMs((ms) => {
-  Config.DW_ROLL_FAIL_DELAY_MS = ms
-})
-
-window.electronAPI.onSetInferredDwChecks((enabled) => {
-  Config.INFERRED_DW_CHECKS = enabled
-})
+// Every plain setting (shared/settings-schema.ts) arrives here — both live changes and the full startup sync.
+window.electronAPI.onConfigPatch((patch) => { Object.assign(Config, patch) })
 
 window.electronAPI.onSetPunchInterval((interval) => {
   Config.PUNCH_INTERVAL = interval
@@ -269,17 +184,16 @@ window.electronAPI.onSetBaseWeaponDelay((delay) => {
   Config.BASE_WEAPON_DELAY = delay
 })
 
-window.electronAPI.onSetCharacterLevel((level) => {
-  Config.CHARACTER_LEVEL = level
-})
-
-window.electronAPI.onWeaveKeyPressed((ts: number) => {
-  overlay.handleWeaveKeyPressed(ts)
+window.electronAPI.onWeaveKeyPressed(() => {
+  // The timestamp sent by the main process is on the main process's performance.now() clock,
+  // which has a different origin from this renderer's. The weave windows are on this clock, so
+  // stamp the press on receipt (IPC latency is a millisecond or two).
+  overlay.handleWeaveKeyPressed(performance.now())
 })
 
 window.electronAPI.onLeaderboardRank((mobName: string, rank: number) => {
   const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : '🥉'
-  ;(overlay as any).showRankBanner?.(
+  overlay.showRankBanner(
     `${medal} #${rank} Total DPS\nvs ${mobName}!`, '#ffd700', 6000,
     () => overlay.audio.playForce('fanfare'))
 })
@@ -297,7 +211,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   if (['ArrowUp', 'ArrowDown', ' ', 'Tab'].includes(e.key)) e.preventDefault()
   // Shift+T: hidden test — simulate a DW roll failure visual+audio without combat
   if (e.shiftKey && (e.key === 't' || e.key === 'T')) {
-    ;(overlay as any).testDwRollFail?.()
+    overlay.testDwRollFail()
     return
   }
   overlay.handleKey(e.key)
@@ -321,9 +235,6 @@ let lastScreenX    = 0
 let lastScreenY    = 0
 let dragStartX     = 0
 let dragStartY     = 0
-let clickDownTs    = 0
-let clickDownClientX = 0
-let clickDownClientY = 0
 
 // ── Mouse pass-through management ────────────────────────────
 // The main process starts with setIgnoreMouseEvents(true, { forward: true })
@@ -349,9 +260,6 @@ canvas.addEventListener('mousedown', (e: MouseEvent) => {
   dragStartY       = e.screenY
   lastScreenX      = e.screenX
   lastScreenY      = e.screenY
-  clickDownTs      = performance.now()
-  clickDownClientX = e.clientX
-  clickDownClientY = e.clientY
 })
 
 // Accumulate move deltas and flush at most once per animation frame instead
@@ -407,10 +315,6 @@ window.addEventListener('blur', () => {
 
 window.addEventListener('mouseup', (e: MouseEvent) => {
   if (e.button !== 0) { dragPending = false; dragging = false; if (overlay.pinned) window.electronAPI.releaseMouse(); return }
-  if (dragPending && !dragging) {
-    // Released without moving — weapon-swap click at the original mousedown time.
-    ;(overlay as any).handleMouseClick?.(clickDownTs, clickDownClientX, clickDownClientY)
-  }
   dragPending = false
   dragging    = false
   if (overlay.pinned) window.electronAPI.releaseMouse()

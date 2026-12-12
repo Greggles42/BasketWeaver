@@ -45,10 +45,33 @@ function trimToTail(filePath: string, keepBytes: number): number {
   return kept.length
 }
 
-export function appendCappedLog(filePath: string, text: string): void {
+// Writes are buffered and flushed on a short timer: a synchronous open+append+close per line (the Zeal
+// reader logs every swing) stalls the main thread, which also delivers swing events to the overlay.
+const FLUSH_MS = 500
+const pending = new Map<string, string>()
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+function flushOne(filePath: string, text: string): void {
   const add = Buffer.byteLength(text, 'utf8')
   let size = knownSizes.get(filePath) ?? fileSize(filePath)
   if (size + add > MAX_LOG_BYTES) size = trimToTail(filePath, TRIM_TO_BYTES)
   fs.appendFileSync(filePath, text, 'utf8')
   knownSizes.set(filePath, size + add)
+}
+
+/** Write everything buffered so far. Call before the process exits and before a log file is opened/read. */
+export function flushCappedLogs(): void {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
+  for (const [filePath, text] of pending) {
+    try { flushOne(filePath, text) } catch { /* a log write must never take the app down */ }
+  }
+  pending.clear()
+}
+
+export function appendCappedLog(filePath: string, text: string): void {
+  pending.set(filePath, (pending.get(filePath) ?? '') + text)
+  if (!flushTimer) {
+    flushTimer = setTimeout(flushCappedLogs, FLUSH_MS)
+    flushTimer.unref?.()
+  }
 }

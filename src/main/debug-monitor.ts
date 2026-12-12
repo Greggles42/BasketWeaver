@@ -11,6 +11,7 @@
  * did, without needing a __DEV__ build.
  */
 
+import { weaveTrace } from './weave-trace'
 import type { DebugEntry, DebugEntryInput, DebugEntryLevel } from '../shared/debug-monitor-types'
 
 class DebugMonitor {
@@ -20,6 +21,9 @@ class DebugMonitor {
   record(entry: DebugEntryInput): void {
     this.buf.push({ ts: Date.now(), ...entry })
     if (this.buf.length > this.cap) this.buf.shift()
+    // While a Weave Trace is recording, classification reasoning (riposte credits, special-attack
+    // rejections, no-roll arming…) lands on the same timeline as the raw pipe data.
+    if (weaveTrace.active) weaveTrace.record('main', 'debug:' + entry.category, { level: entry.level, message: entry.message, ...(entry.data ?? {}) })
   }
 
   /** Classification trace — "why did this log line get classified this way." Always level 'debug'. */

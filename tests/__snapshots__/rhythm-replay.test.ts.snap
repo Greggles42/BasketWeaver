@@ -1,0 +1,21 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`RhythmEngine replay of recorded Weave Traces > trace A 1`] = `
+{
+  "combats": 5,
+  "events": 209,
+  "intervalMs": 1517,
+  "roundCount": 2,
+  "roundsWithWeave": 1,
+}
+`;
+
+exports[`RhythmEngine replay of recorded Weave Traces > trace B 1`] = `
+{
+  "combats": 4,
+  "events": 139,
+  "intervalMs": 1501,
+  "roundCount": 4,
+  "roundsWithWeave": 3,
+}
+`;

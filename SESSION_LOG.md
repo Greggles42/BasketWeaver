@@ -8,12 +8,155 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-12 (night) — small Phase 2 follow-ups
+
+- Wu/debuffs in Zeal Full confirmed working by the user. Schema `modes` for Wu + debuff keys now `ALL`. `rgbaHex()` (memoised hex->rgb) shared in overlay-anim; banner word-wrap cached per (font,width,text) in both overlays.
+- Still open: `fs.watch` auto-detect, debuff debounce collapse, weapons single source, absolute-value toggle channels, Tracking tab Setup/Common regroup.
+
+## 2026-12-12 (evening) — Zeal Full Wu sidecar follow-up
+
+- User saw no Wu banners in Zeal Full. LogReader `noDamage` mode verified by a test (`tests/wu-sidecar.test.ts`: kick+strike -> WU_PROC, no LOG_DAMAGE), so the suspect was the sidecar not surviving startup: `applyCharacterWeapons` inside the pipe-character callback can restart the whole Zeal reader and tear the sidecar down. Sidecar now starts last in the callback, only if that reader is still the active one. It also announces itself: info banner "Debuffs / Wu: <file>" or a warning banner if no `eqlog_<name>_*.txt` is found (plus a debug-monitor entry). If the banner never shows, the sidecar isn't starting - check that first.
+- Auto-detect is intentionally greyed in Zeal Full (the pipe's character picks the log).
+
+## 2026-12-12 (later still) — Zeal Full: debuffs/Wu via log sidecar, DW no-roll fixes
+
+- **Zeal Full now reads the chat log for debuff alerts + Master Wu only.** `LogReader` got a `noDamage` option (damageOnly parsing, but drops LOG_DAMAGE/CRIT_HIT/LOG_ACTIVITY so nothing double-counts the pipe). `startZealLogSidecar()` (index.ts) tails `eqlog_<pipe character>_*.txt` from the last-used log folder (`last_log.txt`), re-pointing when the pipe's character changes; Select Log File in Zeal Full feeds only the sidecar. Auto-detect is disabled in Zeal Full (pipe decides the character). Settings: Debuff/Wu sections are no longer greyed in Zeal Full.
+- **False "No DW roll" in the first round (Zeal Full):** a key pressed on/just before the first mainhand swing was timed from the swing, but the weave swing arrives ~200-330 ms *after the mainhand* (first round of the saved log: +229..+326), so a 200-300 ms delay fired too early. `armDwNoRoll` now times from `lastMainhandSwingTs + 120`, and refuses to arm if a weave swing already landed after the key. Also: ~13% of real offhand swings carry skill id 4 and were dropped as "special attacks" in `zeal-reader.processMelee`; an offhand swing animation (hand secondary, anim 6) is now always a swing. If first-round false positives persist, record a Weave Trace and look at `dw-check` / `dw-no-roll-fired`.
+- **DW no-roll text** now shows where the miss text sits on the track (`dwNoRollFlash`, orange "— DW no roll"; HC: a wider chip in the MISS chip's place) instead of a centre banner.
+- **Phase 5 done — shared overlay core.** New `src/renderer/overlay-core.ts` (`abstract class OverlayCore`, ~1,500 lines): event handling, weave/DW-no-roll feedback, rogue tracking, buffs, history, leaderboard record, frame loop, trace hooks. `RefinedOverlay` / `HighContrastOverlay` now only hold palette, layout (`computeLayout/hzCenter`), `spawn*` visuals, `draw*`, and style hooks: `bannerStyle()` (all banner wording/colour; HC = uppercase), `pushBigBanner()` (HC queues crits), `extraAnimating()/updateVisuals()` (Refined particles, HC banner queue), `spawnParticles()`. Overlay files 5,015 -> ~3,840 lines total; bundle 565 -> 510 kB. Drift was reconciled to Refined's behaviour (e.g. HC now re-seeds disciplines at combat start, same whiff timing, same MAX HIT/backstab-miss handling); HC keeps its own wording/colours. `main.ts` types `overlay` as `OverlayCore` (no more `as any`). Backups of the pre-merge files were only in the temp dir, git has the last commit.
+- Still open: Phase 2 per-frame allocation/measureText caching + `fs.watch` auto-detect; Phase 3 debuff-debounce collapse / weapons single source / remaining toggle channels -> absolute values; Phase 4 Setup/Common regroup of the Tracking tab. Nothing committed.
+
 ## Known issues (open)
 
 - `tasklist scan failed` appears occasionally with no stderr/exit code logged,
   so the cause is undiagnosable. (`findEQProcessIds` error callback.)
 - Unrelated tsc residuals (not part of the normal build): `audio-manager.ts`
   Float32Array lib-typing quirk; `mob-ac.ts` JSON vs composite-project file list.
+
+---
+
+## 2026-12-12 (later) — Streamlining plan: Phases 0–3 done, 4–5 partly done
+
+**Status: UNCOMMITTED, builds clean, NOT tested in the live app.** Plan: `~/.claude/plans/i-want-you-to-zesty-nova.md`.
+- **Phase 0:** vitest 2.x (Vite 5 compatible), `tests/rhythm-replay.test.ts` replays two recorded Weave Traces
+  (`tests/fixtures/`) through RhythmEngine and snapshots round/weave/interval bookkeeping. Scripts: `npm run check`
+  (build + tests), `typecheck`, `typecheck:main` (tsc for src/main needs `--module esnext --moduleResolution bundler`).
+- **Phase 1 (dead code) done:** DW circle flash, arcade scoring in RhythmEngine, unused overlay methods, 4 unused
+  sounds, ~40 unused Config keys, Key-2 weave key, lane lines, unused IPC channels/preload methods, TRACKING_SOURCE
+  tracer, `weaponTrackOnly`, leaderboard getters. (Audit was wrong about BackstabTimer/EvadeTimer getters — they ARE used.)
+- **Phase 2 (perf/correctness) done:** buffered `capped-log` (flush 500ms, on quit, before opening the log); EQ process
+  scan now adaptive (2s searching, 10s connected, kicked on pipe close) + `windowsHide`; `saveSettings` coalesced to one
+  write ≤300ms (flush on close/quit) + memoized `configDir`; COMBAT_START forward throttled to 400ms; frame limiter no
+  longer aliases on 144/75Hz; idle overlay renders at 15fps and pauses when hidden; hot trace payloads guarded; hybrid
+  no longer double-emits global events (damage reader `noGlobal`) and both log readers get attack-type updates; Tray kept
+  referenced + destroyed on quit.
+- **Phase 3 (settings plumbing) done:** `src/shared/settings-schema.ts` = one table of ~36 "plain" settings (type,
+  range, overlay-mirrored?, which tracking modes use it). It drives `loadSettings` (validated/clamped), `writeSettingsNow`,
+  the `SETTINGS_GET` snapshot, `SETTINGS_SET` (generic branch before the switch) and ONE `CONFIG_PATCH` push to the overlay
+  (live + full sync at `did-finish-load`). 16 per-setting IPC channels/preload methods/listeners deleted. Latency Comp.,
+  Clip Window, Target Offset now actually reach the overlay (TARGET_OFFSET now shifts the scoring-window note targets in
+  RhythmEngine); WINDOW_OPACITY/TARGET_POSITION_PCT/WEAVE_WINDOW_MS/INFERRED_DW/FIST_SOUND/SHOW_ALL_CRITS/OFFHAND_CRUSH/
+  BANDOLIER_OFF_DELAY now persist. Startup now syncs AUDIO_ENABLED/BUFF_SOUND_ENABLED to the overlay (was skipped → Settings
+  and overlay could disagree). `tests/settings-schema.test.ts` guards key typos/defaults. Not converted (side effects, kept
+  as explicit cases): tracking source, overlay style, weapons, volumes, pinned/click-through/always-on-top, debuff
+  toggles that flip overlay state (audio, buff sound, dynamic weaving, offhand timer), rogue mode, auto-detect, weave key.
+- **Phase 4 (settings UI) partly done:** new **Advanced** tab (timing knobs, DW no-roll tuning, sound thresholds/debounce,
+  always-on-top mode, Diagnostics incl. the Show Debug Options toggle + debug tools); Rogue options hidden until Rogue Mode is
+  ticked; always-visible "Log · Hybrid only" chips + a one-line description under the tracking radios; label/tooltip fixes
+  (Target Position is horizontal, Weave Window default, "Offhand Uses Same Damage Verb…"); Save & Close → Done.
+- **Phase 5 step 1 done:** `src/renderer/overlay-anim.ts` holds the 10 byte-identical helpers (Banner, GradeScreen, RogueSummary*,
+  bestWindowDamage, Shard, constants) — both overlays import it (~230 lines removed).
+- **NOT done yet:** Phase 2 leftovers (auto-detect `fs.watch`, regex prefilters, lazy fanfare/enrage buffers, per-frame
+  allocation/measureText caching); Phase 3 leftovers (collapse 5 debuff debounces into one, weapons single source,
+  convert remaining toggle channels); Phase 4 leftovers (Setup/Common regroup of the Tracking tab, Character Level move);
+  Phase 5 main step (WeaveFeedback + OverlayCore base class, reconcile the Refined/HighContrast drift — see plan file).
+- Removed `WEAVE_KEY2_*`: users who set a second weave key in an old version lose it (there was no UI to set it).
+
+## 2026-12-12 — Weave feedback hardening, DW no-roll rework, Weave Trace
+
+**Status: UNCOMMITTED, build clean, none of it tested live.**
+- **Tracking source persistence** (`index.ts`): `saveSettings` no-ops until `loadSettings` ran; atomic
+  write (tmp+rename, `.tmp` recovery); startup logs `restored TRACKING_SOURCE=` to zeal-reader.log.
+  Cause of the earlier "starts on log" launches never confirmed (an older build rejecting `zealfull`
+  and writing `log` back is the leading theory).
+- **DW no-roll** (both overlays, `armDwNoRoll`): arms only on a weave-key press within
+  `DW_KEY_AFTER_MAINHAND_MS` (1000) after a mainhand swing, no weave swing since, one per round;
+  fires if no weave swing within `DW_ROLL_FAIL_DELAY_MS` (100). A press up to 250ms before its
+  mainhand event is re-checked on the swing. Both values are now Settings (Weave Key Monitoring
+  section) and persisted. `dw_ok` chirp made ~40% quieter. "Keystroke Grading" checkbox restored,
+  relabelled "Weave Key Monitoring" (still the KEYSTROKE_GRADING flag; key monitoring/no-roll run
+  regardless of it).
+- **Zeal Full held weave-miss** now flushes after 400ms instead of waiting for the next mainhand round.
+- **Weave Trace** (Settings → Debug area, opt-in, in-memory, off each launch): `main/weave-trace.ts`,
+  `renderer/weave-trace.ts`, `shared/weave-trace-types.ts`. Records raw pipe (melee verbatim; non-combat
+  LogText type-only), `event-out` (main classification), `debug:*` classify entries, `key-hook` (weave key
+  only), and overlay `event-recv` / `key-recv` / `fist-eval` / `weave-miss-*` / `dw-*` / `audio` plus a 10Hz
+  `runway` heartbeat and `window-open/close` edges. Renderer entries carry `runway.*` in ms relative to `rt`.
+- **SUSPECTED, unverified:** `ev.ts` crosses IPC on the MAIN process clock but the overlays compare it with
+  renderer-clock values (`lastCombatActivity = ts`, high-contrast `adjTs`/`isInWeaveWindow`, inferred-DW
+  window check). `event-recv.clockOffsetMs` in a trace measures the offset. If it is large, normalise `ev.ts`
+  on receipt in `renderer/main.ts`.
+
+## 2026-12-10 — "Zeal Full" tracking source (pipe-only, hand-tagged swings)
+
+**Status: UNCOMMITTED, build clean, not tested against a live Zeal 1.5.2 client.**
+Third `TRACKING_SOURCE` value `'zealfull'` (Settings > Tracking > "Zeal Full"). No log
+file is read. Source of truth was the Zeal source dump in `C:/Projects/ZealTest`
+(`named_pipe.cpp` `write_melee`): with `/pipemelee on`, every own swing is a pipe message of
+outer type **11** with inner JSON `{target, skill_type, damage, result, miss, hand:
+"primary"|"secondary"|"unknown", hand_src}`. (The pasted excerpt had no tags in it — the
+`[mainhand][zeal]`/`[missOnly]` lines are Basketweaver's own debug output, and type 1004 is
+`CHANNEL_MYMELEESPECIAL`, not offhand.)
+- `zeal-reader.ts`: `{ full: true }` option; `processMelee()` maps primary → MAINHAND_CRUSH,
+  secondary (or primary while the weave bandolier is active) → FIST_ATTACK; hit/miss from `miss`;
+  non-swing skills / unknown hand → MISC_DAMAGE; backstab (skill 8) → BACKSTAB_ATTACK in Rogue
+  Mode. In full mode LogText 265/267 and damage-bearing 271 are ignored (would double count).
+  Emits throttled LOG_ACTIVITY from any pipe traffic; banner if 265 arrives but no melee
+  message follows (player forgot `/pipemelee on`).
+- `index.ts`: `startZealFullReader()`, `isZealSource()`; startup needs no log path.
+- Known gaps vs hybrid/log: no ZONE_CHANGED, MOB_ENRAGED/ROOTED/TASHED/SLOWED/SNARED, WU_PROC,
+  or proc/spell damage (melee msgs exclude spells; those came from the log). Player ripostes
+  can't be told apart from swings in the pipe data (stale-animation → "unknown"/"primary").
+- **Riposte fix (Hybrid + Zeal Full, `zeal-reader.ts`):** the counter-attack is an unmarked hit,
+  so it was counted as a mainhand swing and moved the track. Now damage-only (MISC_DAMAGE) via
+  (1) a credit banked by any pipe text matching `YOU riposte` (or "riposte" on 266/268 lines),
+  consumed by the next own hit within 2s, and (2) Zeal Full only: a swing with `hand_src:"weapon"`
+  after an `"animation"` swing has been seen (real swings always have an animation packet).
+  Log mode already had the credit mechanism (`LogReader.consumeRiposteCredit`). UNVERIFIED live:
+  the exact pipe text of the trigger line, and whether the server sends a swing animation for ripostes.
+  Debug monitor category `riposte` shows which signal fired.
+- **Special attacks / weave audio (Zeal Full):** swings are `SWING_SKILLS` (0,1,2,3,28,36) only,
+  minus kick/round-kick animations (1, 11) and any swing with `hand_src:"weapon"` once an
+  animated swing has been seen. Everything else is MISC_DAMAGE (no audio). Unknown skill ids log
+  a `zeal-melee-skill` warning once. Whiff/miss chip is now per weave round (all weave swings
+  missed), both overlays: Zeal Full tags events with `data.round` (bumped per mainhand swing) and
+  the overlay holds a weave miss until the next mainhand swing / MOB_DIED / COMBAT_END (no timer);
+  Log/Hybrid (no tags) use a 400ms grace timer (`WEAVE_ROUND_GRACE_MS`). Fixed a `` typo
+  (backspace char) in `RIPOSTE_PROC_RE`. Wu bonus "strike" extras: NOT separately handled —
+  no timing-window filter by request; only the no-animation rule can catch them. Needs a pipe
+  capture of a Wu proc (look at skill_type/hand_src/anim) if they still leak.
+- **Wu extras in Log/Hybrid (`log-reader.ts` `checkWuExtra`):** eagle strike/tiger claw print the
+  generic "strike"/"claw" verbs, which are also fist verbs, so Wu bonus hits became FIST_ATTACK and
+  their misses weave whiffs. A strike/claw line within 150ms (chain cap 400ms) of a kick-family
+  attempt is now damage-only (MISC_DAMAGE / LOG_DAMAGE misc; missOnly drops it). Debug category
+  `wu-extra`. Zeal Full does not use verbs; if Wu still leaks there, get a pipe capture.
+  Also: audio.setTrigger() in both overlays + `audio-rapid` debug lines name the event behind each cue.
+- **Zeal Full cue volume:** events carry `tick` (Zeal `t`) + `hand`; overlays play crush/punch once per
+  sound+hand+tick (`playCueOncePerTick`). Scoring/damage still count every swing. Specials emit no event.
+- **Weave explosion missing on in-window hits (both overlays + rhythm-engine):** (1) FIST_ATTACK overwrote
+  `lastFistAttackTs` before `computeActiveWeaveBoxRect` ran, so with dynamic weaving the box start
+  (= swing + offhand delay) landed past the window end for late swings -> null rect -> no explosion; now
+  measured from `prevFistAttackTs`, falling back to the undelayed box. (2) `isInWeaveWindow` ignored notes
+  already scored 'hit' by the weave keypress (keystroke grading); now included. Not verified live.
+- **Weave key monitor (DW no-roll check):** the machinery already existed (uiohook hook in `index.ts`,
+  `handleWeaveKeyPressed`, `dwPendingTs` timer, 'DW no roll' flash) but the Settings picker had been
+  dropped in 2.3.0. Restored a single-key picker (Tracking tab > Weave Key Monitor; WEAVE_KEY_CODE/DISPLAY,
+  Select/Clear; key slot 2 left in the plumbing, no UI). Fixed a clock bug: the press timestamp came from
+  the main process's `performance.now()` (different origin than the renderer's), so the in-window check
+  was wrong; `main.ts` now stamps the press on receipt. Added a 'DW no roll' banner + `dw-no-roll` debug
+  entry in both overlays. Secondary check only: grading is unchanged (KEYSTROKE_GRADING untouched);
+  ignored while Inferred DW Checks is on. Not verified live (needs real key presses).
+  With "my misses" hidden in EQ chat filters the server sends no miss packets at all.
 
 ---
 

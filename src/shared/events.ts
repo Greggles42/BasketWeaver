@@ -54,30 +54,21 @@ export interface HitRecord {
 // ── IPC channel names ────────────────────────────────────────
 export const IPC = {
   GAME_EVENT:        'game-event',         // main → renderer: GameEvent
-  SELECT_LOG:        'select-log',         // renderer/tray → main: open file picker
   LOG_SELECTED:      'log-selected',       // main → renderer: string (path)
   QUIT:              'quit',               // tray → main
   TOGGLE_AUDIO:          'toggle-audio',          // tray → renderer
   SET_TARGET_POSITION:  'set-target-position',  // tray → renderer: number (pct)
-  SET_OPACITY:       'set-opacity',        // tray → main: number (0–1)
   REQUEST_STATUS:    'request-status',     // tray → renderer
   STATUS_REPLY:      'status-reply',       // renderer → main: { inCombat }
-  WINDOW_DRAG_START: 'window-drag-start',  // renderer → main
-  SAVE_SETTINGS:     'save-settings',      // renderer → main: persist config to disk
   RESET_TRACK:            'reset-track',             // tray → renderer: hard reset engine state
-  TOGGLE_FIST_MISS_SOUND:   'toggle-fist-miss-sound',   // tray → renderer
   TOGGLE_DYNAMIC_WEAVING:   'toggle-dynamic-weaving',   // tray → renderer
   TOGGLE_OFFHAND_TIMER:     'toggle-offhand-timer',      // tray → renderer
-  TOGGLE_LANE_LINES:      'toggle-lane-lines',        // tray → renderer
   TOGGLE_PIN:             'toggle-pin',               // tray → renderer
   SET_CLICK_THROUGH:      'set-click-through',        // settings → renderer: boolean (only takes effect while pinned)
   CLEAR_BUFFS:            'clear-buffs',              // tray → renderer
   TOGGLE_BUFF_SOUND:      'toggle-buff-sound',        // tray → renderer
   TOGGLE_ROGUE_MODE:      'toggle-rogue-mode',        // tray/settings → renderer: Rogue Mode enabled/disabled
-  TOGGLE_TRIPLE_ATTACK_DETECTION: 'toggle-triple-attack-detection', // settings → renderer: Triple Attack detection enabled/disabled
-  TOGGLE_WEAVE_EXPLODE:   'toggle-weave-explode',     // settings → renderer: weave-window explode animation enabled/disabled
   FIGHT_HISTORY_UPDATE:   'fight-history-update',    // renderer → main: { label: string, full: string }[]
-  SET_OVERLAY_STYLE:      'set-overlay-style',        // tray → main → (reload renderer)
   SET_OFFHAND_DELAY:      'set-offhand-delay',        // tray → renderer: { delay: number, name: string }
   CAPTURE_MOUSE:          'capture-mouse',             // renderer → main: stop ignoring mouse events
   RELEASE_MOUSE:          'release-mouse',             // renderer → main: resume ignoring mouse events (pass-through)
@@ -85,31 +76,25 @@ export const IPC = {
   SETTINGS_GET:           'settings-get',
   SETTINGS_SET:           'settings-set',
   SET_VOLUMES:            'set-volumes',
-  SET_THRESHOLDS:         'set-thresholds',
   TOP_RECORDS_UPDATE:     'top-records-update',
-  SET_SHOW_ALL_CRITS:           'set-show-all-crits',
-  SET_POSITIVE_AUDIO_IN_WINDOW: 'set-positive-audio-in-window',
-  SET_KEYSTROKE_GRADING:        'set-keystroke-grading',
-  SET_WEAVE_WINDOW_MS:          'set-weave-window-ms',
-  SET_ROGUE_BACKSTAB_WINDOW_MS: 'set-rogue-backstab-window-ms',
-  SET_DW_ROLL_FAIL_DELAY_MS:   'set-dw-roll-fail-delay-ms',
-  SET_INFERRED_DW_CHECKS:      'set-inferred-dw-checks',
   SET_PUNCH_INTERVAL:           'set-punch-interval',
   SET_BASE_WEAPON_DELAY:        'set-base-weapon-delay',
-  SET_CHARACTER_LEVEL:          'set-character-level',  // main → renderer: number — live push so an open overlay recomputes discipline reuse timers without restart
   LEADERBOARD_RECORD:  'leaderboard-record',   // renderer → main: EncounterRecord
   LEADERBOARD_UPLOAD_MANUAL: 'leaderboard-upload-manual', // leaderboard renderer → main (invoke): re-upload an existing local record, returns { ok, rank?, error? }
   LEADERBOARD_GET:     'leaderboard-get',       // renderer → main: request records
   LEADERBOARD_DATA:    'leaderboard-data',      // main → renderer: EncounterRecord[]
-  LEADERBOARD_OPEN:    'leaderboard-open',      // tray/renderer → main: open leaderboard window
   LEADERBOARD_RANK:    'leaderboard-rank',      // main → renderer: { mobName: string, rank: number }
   GET_LOG_CHARACTERS:  'get-log-characters',    // settings renderer → main: string[] of chars detected in log dir
   ZEAL_STATUS_GET:     'zeal-status-get',       // settings renderer → main: request ZealStatus snapshot
   ZEAL_LOG_OPEN:       'zeal-log-open',         // settings renderer → main: open zeal-reader.log in default editor
   ZEAL_DIAGNOSTICS_COPY: 'zeal-diagnostics-copy', // settings renderer → main: copy a connection-diagnostics summary to clipboard
   CHARACTER_DETECTED:  'character-detected',    // main → renderer/settings: string (auto-detected char name)
-  SET_DEBUFF_ALERTS: 'set-debuff-alerts',   // main → renderer: { root, tash, slow, snare: 'off'|'on'; enrage: 'off'|'voice'|'beep' }
-  SET_DEBUFF_AUDIO_DEBOUNCE: 'set-debuff-audio-debounce',   // main → renderer: { root, tash, slow, snare, enrage } ms
   DEBUG_LOG_EVENT:     'debug-log-event',   // renderer → main (fire-and-forget): DebugEntryInput — forwarded into the main-process debug ring buffer
+  CONFIG_PATCH:        'config-patch',       // main → overlay renderer: { KEY: value, … } — schema settings (shared/settings-schema.ts)
+  WEAVE_TRACE_ENTRY:   'weave-trace-entry',  // renderer → main (fire-and-forget): TraceEntry recorded while a Weave Trace is running
+  WEAVE_TRACE_STATE:   'weave-trace-state',  // main → overlay renderer: boolean (is a Weave Trace recording)
+  WEAVE_TRACE_SET:     'weave-trace-set',    // settings renderer → main (invoke): boolean start/stop; returns status
+  WEAVE_TRACE_STATUS:  'weave-trace-status', // settings renderer → main (invoke): { active, count }
+  WEAVE_TRACE_EXPORT:  'weave-trace-export', // settings renderer → main (invoke): save the trace to disk
   DEBUG_EXPORT:        'debug-export',      // settings renderer → main (invoke): write a debug report to disk, returns { ok, path?, error? }
 } as const

@@ -8,9 +8,7 @@ export const Config = {
   // ── Window ──────────────────────────────────────────────────
   WINDOW_WIDTH:  376,
   WINDOW_HEIGHT: 104,
-  FPS:           60,
   WINDOW_OPACITY: 0.88,
-  ALWAYS_ON_TOP:  true,
   // 'standard'   — default OS-level topmost, set once when the overlay should be shown.
   // 'elevated'   — requests a higher topmost band ('screen-saver'), less likely to be
   //                bumped by other overlays that only request plain topmost.
@@ -18,25 +16,13 @@ export const Config = {
   //                reclaims the front if another app steals it. Costs a bit more CPU
   //                and can cause visible z-order flicker if two apps both do this.
   ALWAYS_ON_TOP_MODE: 'standard' as 'standard' | 'elevated' | 'aggressive',
-  VISUAL_MODE:    2,    // 1=circles 2=window bars 3=static timeline 4=swing timer
 
   // ── Layout ───────────────────────────────────────────────────
   HEADER_H:         22,
-  SWING_BAR_H:      10,
   FOOTER_H:         22,
-  HIT_ZONE_X:       67,
-  NOTE_RADIUS:      10,
-  HIGHWAY_DURATION:  8.0,  // seconds of runway visible
-
-  // ── Font sizes ───────────────────────────────────────────────
-  FONT_XL: 27,
-  FONT_LG: 12,
-  FONT_MD: 10,
-  FONT_SM: 10,
 
   // ── Rhythm ───────────────────────────────────────────────────
   PUNCH_INTERVAL:       2.0,
-  COMBAT_GRACE:         1.5,
   ROUND_CLUSTER_WINDOW: 0.5,
 
   // ── Scoring window (seconds, half-width from note target) ────
@@ -47,10 +33,17 @@ export const Config = {
   // Dynamic weaving can still shrink the window below this value.
   WEAVE_WINDOW_MS: 500,
 
-  // ── DW roll-fail feedback delay ──────────────────────────────
-  // Extra ms added on top of effectiveOffhandDelay before showing the "DW no roll"
-  // indicator. Gives the log time to arrive. 0 = fire immediately after offhand delay.
-  DW_ROLL_FAIL_DELAY_MS: 300,
+  // ── DW roll-fail feedback ────────────────────────────────────
+  // "DW no roll" only arms when the weave key is pressed within DW_KEY_AFTER_MAINHAND_MS of a
+  // mainhand swing, and fires if no weave swing is seen within DW_ROLL_FAIL_DELAY_MS of the press.
+  // Measured from a Weave Trace: weave swings arrive 130–165ms after the key press (the weave set is
+  // equipped for ~210ms), so anything under ~200ms flags real weaves as no-roll.
+  DW_ROLL_FAIL_DELAY_MS: 250,
+  DW_KEY_AFTER_MAINHAND_MS: 1000,
+  // Settings window only: show the debug/diagnostic tools (debug report, weave trace, Zeal log).
+  SHOW_DEBUG_OPTIONS: false,
+  // What a "DW no roll" does: 'on' = soft chirp + text, 'hit' = hit (punch) sound + text, 'miss' = miss (whiff) sound + text, 'off' = nothing.
+  DW_NO_ROLL_MODE: 'on' as 'on' | 'off' | 'hit' | 'miss',
 
   // ── Inferred DW checks ───────────────────────────────────────
   // When true, arms the DW no-roll timer from bandolier swap events (isWeaveSet=true)
@@ -62,54 +55,11 @@ export const Config = {
   CLIP_DETECTION_WINDOW: 0.80,
   CLIP_AUTO: true,
 
-  // ── Points ───────────────────────────────────────────────────
-  HIT_PTS:    100,
-  COMBO_STEP:  10,
-
-  // ── Grade thresholds ─────────────────────────────────────────
-  GRADE_S: 0.95,
-  GRADE_A: 0.85,
-  GRADE_B: 0.75,
-  GRADE_C: 0.60,
-  GRADE_D: 0.45,
-
   // ── Colors (CSS strings for canvas) ─────────────────────────
-  C_BG:          '#0a0c16',
-  C_HEADER:      '#0e101e',
-  C_FOOTER:      '#0e101e',
-  C_HIGHWAY:     '#12142600',  // rendered as filled rect, handled manually
-  C_TRACK_LINE:  '#262c50',
-  C_NOTE:        '#40a8ff',
-  C_NOTE_GLOW:   '#64beff',
-  C_NOTE_INNER:  '#c8ebff',
-  C_HIT_ZONE:    '#ffc828',
-  C_HIT_GLOW:    '#ffe678',
-  C_PERFECT:     '#ffd700',
   C_GOOD:        '#50e68c',
-  C_MISS:        '#ff3c3c',
-  C_TEXT:        '#d2d7f0',
-  C_TEXT_DIM:    '#5a6482',
-  C_COMBAT:      '#ff6e3c',
-  C_IDLE:        '#5a6482',
-  C_CLIP:        '#ff7800',
-
-  C_SWING_SAFE:  '#32c864',
-  C_SWING_WARN:  '#ffb428',
-  C_SWING_CRIT:  '#ff3c3c',
-
-  GRADE_COLORS: {
-    'S': '#ffd700',
-    'A': '#78ff78',
-    'B': '#50b4ff',
-    'C': '#ffc850',
-    'D': '#c87850',
-    'F': '#b43c3c',
-    '—': '#969696',
-  } as Record<string, string>,
 
   // ── Audio ────────────────────────────────────────────────────
   SAMPLE_RATE:  44100,
-  TICK_VOLUME:  0.38,
   FX_VOLUME:    0.62,
   FIST_SOUND_ON_MISS: true,
   POSITIVE_AUDIO_IN_WINDOW: false,  // punch sound on any in-window attempt; whiff on out-of-window
@@ -159,11 +109,10 @@ export const Config = {
   // Auto-set when a weapon is selected from the mainhand preset list.
   MAINHAND_ATTACK_TYPE: 'crush' as 'crush' | 'slash' | 'pierce' | 'punch',
 
-  LANE_LINES: false,
   DYNAMIC_WEAVING: true,
   SHOW_OFFHAND_TIMER: true,
   OVERLAY_STYLE: 'refined' as 'refined' | 'highcontrast',
-  TRACKING_SOURCE: 'log' as 'log' | 'hybrid',
+  TRACKING_SOURCE: 'log' as 'log' | 'hybrid' | 'zealfull',
 
   // ── Timing offsets ────────────────────────────────────────────
   TARGET_OFFSET:         0.000,
@@ -191,8 +140,6 @@ export const Config = {
   // label shown in settings (e.g. 'F5', 'Space', 'q').
   WEAVE_KEY_CODE:     0,
   WEAVE_KEY_DISPLAY:  '',
-  WEAVE_KEY2_CODE:    0,
-  WEAVE_KEY2_DISPLAY: '',
   SHOW_ALL_CRITS: true,
 
   // ── Weapon / haste ────────────────────────────────────────────
@@ -492,7 +439,6 @@ export const Config = {
     '^You begin casting\\b',
   ],
   // Mob-death patterns — trigger grade screen + end-combat sound
-  MOB_DEATH_PATTERNS: [] as string[],   // handled in code, not regex
   // ── Buff tracking patterns ────────────────────────────────────
   // Avatar (any tier: Avatar / Primal Avatar / Ancient: Ferine Avatar / Ancient: Feral Avatar)
   AVATAR_GAINED_PATTERNS: [

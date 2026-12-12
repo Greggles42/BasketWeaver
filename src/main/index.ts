@@ -26,16 +26,27 @@ import { createTray, updateFightHistory, updateTopRecords } from './tray'
 import { autoUpdater } from 'electron-updater'
 import type { EncounterRecord } from '../shared/leaderboard-types'
 import { debugMonitor } from './debug-monitor'
-import { appendCappedLog } from './capped-log'
+import { weaveTrace } from './weave-trace'
+import { SETTINGS, SETTING_KEYS, OVERLAY_SETTING_KEYS, coerceSetting } from '../shared/settings-schema'
+import { appendCappedLog, flushCappedLogs } from './capped-log'
+import type { TraceEntry } from '../shared/weave-trace-types'
 import type { DebugEntryInput } from '../shared/debug-monitor-types'
 
 // ── Persist last-used log path ────────────────────────────────
 
 import * as fs   from 'fs'
 
+/** Current values of every schema setting the overlay window mirrors (its Config copy starts at defaults). */
+function overlayPatch(): Record<string, unknown> {
+  return Object.fromEntries(OVERLAY_SETTING_KEYS.map(k => [k, (Config as Record<string, unknown>)[k]]))
+}
+
+let configDirCache: string | null = null
 function configDir(): string {
+  if (configDirCache) return configDirCache
   const d = path.join(process.env.APPDATA ?? os.homedir(), 'Basketweaver')
   fs.mkdirSync(d, { recursive: true })
+  configDirCache = d
   return d
 }
 
@@ -57,7 +68,7 @@ function redact(text: string): string {
  * dispute, and every entry currently in the debug-monitor ring buffer.
  */
 function buildDebugReport(): Record<string, unknown> {
-  const zealStatus = Config.TRACKING_SOURCE === 'hybrid' && activeZealReader
+  const zealStatus = isZealSource() && activeZealReader
     ? activeZealReader.getStatus()
     : null
   return {
@@ -170,13 +181,16 @@ function applyCharacterWeapons(charName: string, skipReaderRestart = false): voi
   // handleLogSelected always restarts the reader itself so we skip it there.
   if (!skipReaderRestart) {
     if (ws.MAINHAND_ATTACK_TYPE !== prevAttackType) {
-      if (Config.TRACKING_SOURCE === 'hybrid') {
+      if (Config.TRACKING_SOURCE === 'zealfull') {
+        startZealFullReader()
+      } else if (Config.TRACKING_SOURCE === 'hybrid') {
         startHybridReader()
       } else if (lastLogPath) {
         startReader(lastLogPath)
       }
     } else if (activeLogReader) {
       activeLogReader.updateAttackType(Config.MAINHAND_ATTACK_TYPE)
+      activeDamageReader?.updateAttackType(Config.MAINHAND_ATTACK_TYPE)
     }
   }
 
@@ -189,11 +203,24 @@ const SETTINGS_FILE = () => path.join(configDir(), 'settings.json')
 
 let savedWindowPos: { x: number; y: number } | null = null
 
+let settingsLoaded = false
+
 function loadSettings(): void {
   try {
     const p = SETTINGS_FILE()
-    if (fs.existsSync(p)) {
-      const saved = JSON.parse(fs.readFileSync(p, 'utf8'))
+    // Recover from an interrupted write: a leftover .tmp is only used if the main file is unreadable.
+    let raw: string | null = null
+    for (const candidate of [p, p + '.tmp']) {
+      try {
+        if (!fs.existsSync(candidate)) continue
+        const text = fs.readFileSync(candidate, 'utf8')
+        JSON.parse(text)
+        raw = text
+        break
+      } catch {}
+    }
+    if (raw !== null) {
+      const saved = JSON.parse(raw)
       if (typeof saved.OFFHAND_WEAPON_DELAY === 'number') Config.OFFHAND_WEAPON_DELAY = saved.OFFHAND_WEAPON_DELAY
       if (typeof saved.OFFHAND_WEAPON_NAME  === 'string') Config.OFFHAND_WEAPON_NAME  = saved.OFFHAND_WEAPON_NAME
       if (typeof saved.BASE_WEAPON_NAME     === 'string') Config.BASE_WEAPON_NAME     = saved.BASE_WEAPON_NAME
@@ -202,7 +229,7 @@ function loadSettings(): void {
       } else if (saved.OVERLAY_STYLE === 'standard') {
         Config.OVERLAY_STYLE = 'refined'  // migrate old 'standard' setting to 'refined'
       }
-      if (saved.TRACKING_SOURCE === 'log' || saved.TRACKING_SOURCE === 'hybrid') {
+      if (saved.TRACKING_SOURCE === 'log' || saved.TRACKING_SOURCE === 'hybrid' || saved.TRACKING_SOURCE === 'zealfull') {
         Config.TRACKING_SOURCE = saved.TRACKING_SOURCE
       } else if (saved.TRACKING_SOURCE === 'zeal') {
         Config.TRACKING_SOURCE = 'hybrid'  // migrate old 'zeal' setting to 'hybrid'
@@ -216,10 +243,6 @@ function loadSettings(): void {
       if (typeof saved.VOLUME_PROC           === 'number')  Config.VOLUME_PROC           = saved.VOLUME_PROC
       if (typeof saved.VOLUME_EPIC           === 'number')  Config.VOLUME_EPIC           = saved.VOLUME_EPIC
       if (typeof saved.VOLUME_WU             === 'number')  Config.VOLUME_WU             = saved.VOLUME_WU
-      if (typeof saved.CRIT_DAMAGE_THRESHOLD === 'number')  Config.CRIT_DAMAGE_THRESHOLD = saved.CRIT_DAMAGE_THRESHOLD
-      if (typeof saved.HUGE_ROUND_THRESHOLD  === 'number')  Config.HUGE_ROUND_THRESHOLD  = saved.HUGE_ROUND_THRESHOLD
-      if (typeof saved.WU_PROC_CHANCE        === 'number')  Config.WU_PROC_CHANCE        = saved.WU_PROC_CHANCE
-      if (typeof saved.WU_DAMAGE_THRESHOLD   === 'number')  Config.WU_DAMAGE_THRESHOLD   = saved.WU_DAMAGE_THRESHOLD
       if (typeof saved.BUFF_SOUND_ENABLED         === 'boolean') Config.BUFF_SOUND_ENABLED         = saved.BUFF_SOUND_ENABLED
       if (saved.ROOT_ALERT_MODE === 'off' || saved.ROOT_ALERT_MODE === 'voice') Config.ROOT_ALERT_MODE = saved.ROOT_ALERT_MODE
       else if (saved.ROOT_ALERT_MODE === 'on') Config.ROOT_ALERT_MODE = 'voice'  // migrate old value
@@ -234,10 +257,6 @@ function loadSettings(): void {
       } else if (typeof saved.ENRAGE_SOUND_ENABLED === 'boolean') {
         Config.ENRAGE_ALERT_MODE = saved.ENRAGE_SOUND_ENABLED ? 'beep' : 'off'  // migrate old boolean setting
       }
-      if (typeof saved.ROOT_AUDIO_DEBOUNCE_MS   === 'number') Config.ROOT_AUDIO_DEBOUNCE_MS   = saved.ROOT_AUDIO_DEBOUNCE_MS
-      if (typeof saved.TASH_AUDIO_DEBOUNCE_MS   === 'number') Config.TASH_AUDIO_DEBOUNCE_MS   = saved.TASH_AUDIO_DEBOUNCE_MS
-      if (typeof saved.SLOW_AUDIO_DEBOUNCE_MS   === 'number') Config.SLOW_AUDIO_DEBOUNCE_MS   = saved.SLOW_AUDIO_DEBOUNCE_MS
-      if (typeof saved.SNARE_AUDIO_DEBOUNCE_MS  === 'number') Config.SNARE_AUDIO_DEBOUNCE_MS  = saved.SNARE_AUDIO_DEBOUNCE_MS
       if (typeof saved.ENRAGE_AUDIO_DEBOUNCE_MS === 'number') Config.ENRAGE_AUDIO_DEBOUNCE_MS = saved.ENRAGE_AUDIO_DEBOUNCE_MS
       else if (typeof saved.DEBUFF_AUDIO_DEBOUNCE_MS === 'number') {
         // migrate old shared-debounce setting to all five per-debuff fields
@@ -253,36 +272,54 @@ function loadSettings(): void {
       if (saved.ALWAYS_ON_TOP_MODE === 'standard' || saved.ALWAYS_ON_TOP_MODE === 'elevated' || saved.ALWAYS_ON_TOP_MODE === 'aggressive') {
         Config.ALWAYS_ON_TOP_MODE = saved.ALWAYS_ON_TOP_MODE
       }
-      if (typeof saved.POSITIVE_AUDIO_IN_WINDOW   === 'boolean') Config.POSITIVE_AUDIO_IN_WINDOW   = saved.POSITIVE_AUDIO_IN_WINDOW
       if (typeof saved.LEADERBOARD_CHARACTER_NAME  === 'string')  Config.LEADERBOARD_CHARACTER_NAME  = saved.LEADERBOARD_CHARACTER_NAME
-      if (typeof saved.LEADERBOARD_OPT_OUT         === 'boolean') Config.LEADERBOARD_OPT_OUT         = saved.LEADERBOARD_OPT_OUT
       if (typeof saved.AUTO_DETECT_LOG             === 'boolean') Config.AUTO_DETECT_LOG             = saved.AUTO_DETECT_LOG
       if (Array.isArray(saved.IGNORED_CHARACTERS)) {
         Config.IGNORED_CHARACTERS = saved.IGNORED_CHARACTERS.filter((v: unknown) => typeof v === 'string')
       }
       if (typeof saved.ROGUE_MODE_ENABLED      === 'boolean') Config.ROGUE_MODE_ENABLED      = saved.ROGUE_MODE_ENABLED
       if (typeof saved.ROGUE_BACKSTAB_SET_NAME === 'string')  Config.ROGUE_BACKSTAB_SET_NAME = saved.ROGUE_BACKSTAB_SET_NAME
-      if (typeof saved.ROGUE_BACKSTAB_WINDOW_MS === 'number') Config.ROGUE_BACKSTAB_WINDOW_MS = Math.min(800, Math.max(100, saved.ROGUE_BACKSTAB_WINDOW_MS))
       if (typeof saved.ROGUE_MAX_HIT_TRACKING_ENABLED === 'boolean') Config.ROGUE_MAX_HIT_TRACKING_ENABLED = saved.ROGUE_MAX_HIT_TRACKING_ENABLED
       if (typeof saved.ROGUE_EVADE_TRACKING_ENABLED === 'boolean') Config.ROGUE_EVADE_TRACKING_ENABLED = saved.ROGUE_EVADE_TRACKING_ENABLED
       if (typeof saved.ROGUE_HASTENED_STEALTH_RANK === 'number') Config.ROGUE_HASTENED_STEALTH_RANK = Math.min(3, Math.max(0, saved.ROGUE_HASTENED_STEALTH_RANK))
-      if (typeof saved.TRIPLE_ATTACK_DETECTION_ENABLED === 'boolean') Config.TRIPLE_ATTACK_DETECTION_ENABLED = saved.TRIPLE_ATTACK_DETECTION_ENABLED
-      if (typeof saved.WEAVE_EXPLODE_ENABLED === 'boolean') Config.WEAVE_EXPLODE_ENABLED = saved.WEAVE_EXPLODE_ENABLED
       if (typeof saved.WEAVE_KEY_CODE     === 'number') Config.WEAVE_KEY_CODE     = saved.WEAVE_KEY_CODE
       if (typeof saved.WEAVE_KEY_DISPLAY  === 'string') Config.WEAVE_KEY_DISPLAY  = saved.WEAVE_KEY_DISPLAY
-      if (typeof saved.WEAVE_KEY2_CODE    === 'number') Config.WEAVE_KEY2_CODE    = saved.WEAVE_KEY2_CODE
-      if (typeof saved.WEAVE_KEY2_DISPLAY === 'string') Config.WEAVE_KEY2_DISPLAY = saved.WEAVE_KEY2_DISPLAY
       if (typeof saved.BASE_WEAPON_DELAY === 'number') Config.BASE_WEAPON_DELAY = saved.BASE_WEAPON_DELAY
-      if (typeof saved.CHARACTER_LEVEL === 'number') Config.CHARACTER_LEVEL = Math.min(65, Math.max(1, saved.CHARACTER_LEVEL))
       if (saved.MAINHAND_ATTACK_TYPE === 'crush' || saved.MAINHAND_ATTACK_TYPE === 'slash' ||
           saved.MAINHAND_ATTACK_TYPE === 'pierce' || saved.MAINHAND_ATTACK_TYPE === 'punch') {
         Config.MAINHAND_ATTACK_TYPE = saved.MAINHAND_ATTACK_TYPE
       }
+      // Everything described in shared/settings-schema.ts loads generically (validated + clamped); the
+      // explicit lines above are only the settings with migrations or side effects.
+      if (typeof saved.WINDOW_OPACITY === 'number') Config.WINDOW_OPACITY = Math.min(1, Math.max(0.3, saved.WINDOW_OPACITY))
+      if (typeof saved.TARGET_POSITION_PCT === 'number') Config.TARGET_POSITION_PCT = Math.min(95, Math.max(2, saved.TARGET_POSITION_PCT))
+      for (const key of SETTING_KEYS) {
+        const v = coerceSetting(SETTINGS[key], saved[key])
+        if (v !== undefined) (Config as Record<string, unknown>)[key] = v
+      }
     }
   } catch {}
+  settingsLoaded = true
 }
 
+// Saving rewrites ~60 keys and rebuilds the Jump List, and used to run on every slider tick / window move.
+// Calls now coalesce into one write ≤300ms later (it reads Config at write time, so it always saves the
+// latest values); flushSettings() writes immediately on window close / quit.
+let saveTimer: ReturnType<typeof setTimeout> | null = null
 export function saveSettings(): void {
+  if (!settingsLoaded || saveTimer) return
+  saveTimer = setTimeout(() => { saveTimer = null; writeSettingsNow() }, 300)
+}
+function flushSettings(): void {
+  if (!saveTimer) return
+  clearTimeout(saveTimer); saveTimer = null
+  writeSettingsNow()
+}
+
+function writeSettingsNow(): void {
+  // Never persist before the saved file has been read — otherwise built-in defaults
+  // (TRACKING_SOURCE 'log') would overwrite the user's last-used source.
+  if (!settingsLoaded) return
   try {
     const pos = win ? win.getPosition() : null
     const data: Record<string, unknown> = {
@@ -290,8 +327,9 @@ export function saveSettings(): void {
       OFFHAND_WEAPON_NAME:  Config.OFFHAND_WEAPON_NAME,
       BASE_WEAPON_DELAY:    Config.BASE_WEAPON_DELAY,
       BASE_WEAPON_NAME:     Config.BASE_WEAPON_NAME,
-      CHARACTER_LEVEL:      Config.CHARACTER_LEVEL,
       OVERLAY_STYLE:        Config.OVERLAY_STYLE,
+      WINDOW_OPACITY:       Config.WINDOW_OPACITY,
+      TARGET_POSITION_PCT:  Config.TARGET_POSITION_PCT,
       TRACKING_SOURCE:      Config.TRACKING_SOURCE,
       DYNAMIC_WEAVING:      Config.DYNAMIC_WEAVING,
       SHOW_OFFHAND_TIMER:   Config.SHOW_OFFHAND_TIMER,
@@ -299,46 +337,31 @@ export function saveSettings(): void {
       VOLUME_PROC:           Config.VOLUME_PROC,
       VOLUME_EPIC:           Config.VOLUME_EPIC,
       VOLUME_WU:             Config.VOLUME_WU,
-      CRIT_DAMAGE_THRESHOLD: Config.CRIT_DAMAGE_THRESHOLD,
-      HUGE_ROUND_THRESHOLD:  Config.HUGE_ROUND_THRESHOLD,
-      WU_PROC_CHANCE:        Config.WU_PROC_CHANCE,
-      WU_DAMAGE_THRESHOLD:   Config.WU_DAMAGE_THRESHOLD,
       BUFF_SOUND_ENABLED:        Config.BUFF_SOUND_ENABLED,
-      ROOT_ALERT_MODE:           Config.ROOT_ALERT_MODE,
-      TASH_ALERT_MODE:           Config.TASH_ALERT_MODE,
-      SLOW_ALERT_MODE:           Config.SLOW_ALERT_MODE,
-      SNARE_ALERT_MODE:          Config.SNARE_ALERT_MODE,
-      ENRAGE_ALERT_MODE:         Config.ENRAGE_ALERT_MODE,
-      ROOT_AUDIO_DEBOUNCE_MS:    Config.ROOT_AUDIO_DEBOUNCE_MS,
-      TASH_AUDIO_DEBOUNCE_MS:    Config.TASH_AUDIO_DEBOUNCE_MS,
-      SLOW_AUDIO_DEBOUNCE_MS:    Config.SLOW_AUDIO_DEBOUNCE_MS,
-      SNARE_AUDIO_DEBOUNCE_MS:   Config.SNARE_AUDIO_DEBOUNCE_MS,
-      ENRAGE_AUDIO_DEBOUNCE_MS:  Config.ENRAGE_AUDIO_DEBOUNCE_MS,
       AUDIO_ENABLED:             Config.AUDIO_ENABLED,
       WINDOW_PINNED:             Config.WINDOW_PINNED,
       CLICK_THROUGH_ENABLED:     Config.CLICK_THROUGH_ENABLED,
       ALWAYS_ON_TOP_MODE:        Config.ALWAYS_ON_TOP_MODE,
-      POSITIVE_AUDIO_IN_WINDOW:  Config.POSITIVE_AUDIO_IN_WINDOW,
       LEADERBOARD_CHARACTER_NAME: Config.LEADERBOARD_CHARACTER_NAME,
-      LEADERBOARD_OPT_OUT:        Config.LEADERBOARD_OPT_OUT,
       IGNORED_CHARACTERS:         Config.IGNORED_CHARACTERS,
       ROGUE_MODE_ENABLED:         Config.ROGUE_MODE_ENABLED,
       ROGUE_BACKSTAB_SET_NAME:    Config.ROGUE_BACKSTAB_SET_NAME,
-      ROGUE_BACKSTAB_WINDOW_MS:   Config.ROGUE_BACKSTAB_WINDOW_MS,
       ROGUE_MAX_HIT_TRACKING_ENABLED: Config.ROGUE_MAX_HIT_TRACKING_ENABLED,
       ROGUE_EVADE_TRACKING_ENABLED: Config.ROGUE_EVADE_TRACKING_ENABLED,
       ROGUE_HASTENED_STEALTH_RANK: Config.ROGUE_HASTENED_STEALTH_RANK,
-      TRIPLE_ATTACK_DETECTION_ENABLED: Config.TRIPLE_ATTACK_DETECTION_ENABLED,
-      WEAVE_EXPLODE_ENABLED:      Config.WEAVE_EXPLODE_ENABLED,
       MAINHAND_ATTACK_TYPE:       Config.MAINHAND_ATTACK_TYPE,
       AUTO_DETECT_LOG:            Config.AUTO_DETECT_LOG,
       WEAVE_KEY_CODE:             Config.WEAVE_KEY_CODE,
       WEAVE_KEY_DISPLAY:          Config.WEAVE_KEY_DISPLAY,
-      WEAVE_KEY2_CODE:            Config.WEAVE_KEY2_CODE,
-      WEAVE_KEY2_DISPLAY:         Config.WEAVE_KEY2_DISPLAY,
     }
+    for (const key of SETTING_KEYS) data[key] = (Config as Record<string, unknown>)[key]   // schema-driven keys
     if (pos) { data.windowX = pos[0]; data.windowY = pos[1] }
-    fs.writeFileSync(SETTINGS_FILE(), JSON.stringify(data), 'utf8')
+    // Atomic write (tmp + rename) so a crash/kill mid-write can't leave a truncated file that
+    // fails to parse on next launch and silently resets the tracking source to the default.
+    const file = SETTINGS_FILE()
+    const tmp = file + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8')
+    fs.renameSync(tmp, file)
   } catch {}
   updateUserTasks()
 }
@@ -457,8 +480,7 @@ export function createSettingsWindow(): void {
 
   settingsWin.on('closed', () => {
     settingsWin = null
-    learnKeyHandler  = null
-    learnKeyHandler2 = null
+    learnKeyHandler = null
   })
 }
 
@@ -522,6 +544,7 @@ function normalizePath(p: string): string {
 
 function startAutoDetect(): void {
   stopAutoDetect()
+  if (Config.TRACKING_SOURCE === 'zealfull') return   // the pipe's character picks the log
   const dir = lastLogPath ? path.dirname(lastLogPath) : null
   if (!dir) return
 
@@ -560,12 +583,15 @@ function stopAutoDetect(): void {
 
 let win:          BrowserWindow | null = null
 let settingsWin:  BrowserWindow | null = null
+// Held for the app's lifetime: Electron can garbage-collect an unreferenced Tray and the icon silently vanishes.
+let appTray: Electron.Tray | null = null
 let leaderboardWin: BrowserWindow | null = null
 let stopLog:       (() => void) | null  = null
 let stopDamageLog: (() => void) | null  = null
 let stopZeal:      (() => void) | null  = null
 let activeZealReader: ZealReader | null = null
 let activeLogReader: import('./log-reader').LogReader | null = null
+let activeDamageReader: import('./log-reader').LogReader | null = null   // hybrid's second reader — also needs attack-type updates
 let lastLogPath = ''
 // The character identified from the log filename / Zeal pipe — distinct from
 // Config.LEADERBOARD_CHARACTER_NAME, which the user can freely edit in Settings
@@ -632,7 +658,7 @@ function createWindow(): void {
   }
 
   win.on('moved', () => saveSettings())
-  win.on('close', () => saveSettings())
+  win.on('close', () => flushSettings())
   win.on('closed', () => { win = null; stopAlwaysOnTopReassert() })
 }
 
@@ -643,14 +669,29 @@ function stopAllReaders(): void {
   if (stopDamageLog) { stopDamageLog(); stopDamageLog = null }
   if (stopZeal)      { stopZeal();      stopZeal      = null }
   activeLogReader = null
+  activeDamageReader = null
   activeZealReader = null
 }
 
+// COMBAT_START is emitted on nearly every swing/damage line and the overlay only needs it to start a fight or
+// refresh a 10s idle timer — so forward at most one per 400ms, and never swallow the first one after a fight ends.
+let lastCombatStartForwardedAt = 0
 function forwardEvent(ev: GameEvent): void {
+  if (ev.type === EvType.COMBAT_START) {
+    const t = performance.now()
+    if (t - lastCombatStartForwardedAt < 400) return
+    lastCombatStartForwardedAt = t
+  } else if (ev.type === EvType.MOB_DIED || ev.type === EvType.COMBAT_END) {
+    lastCombatStartForwardedAt = 0
+  }
+  // Weave Trace: every classified event as the main process hands it to the overlay. `evTs` is the
+  // reader's own timestamp (main-process performance.now clock); `t` is the epoch send time.
+  if (weaveTrace.active) weaveTrace.record('main', 'event-out', { type: ev.type, evTs: ev.ts, data: ev.data })
   // When a weapon is detected, update the active log reader's attack-type regexes
   // so miss patterns stay in sync (e.g. switching to a slash weapon mid-session).
   if (ev.type === EvType.WEAPON_DETECTED && activeLogReader) {
     activeLogReader.updateAttackType(Config.MAINHAND_ATTACK_TYPE)
+    activeDamageReader?.updateAttackType(Config.MAINHAND_ATTACK_TYPE)
   }
   // Mainhand and offhand weapon auto-detection (from /mystats "Melee Primary"/"Melee
   // Secondary" lines) update Config directly in the reader; persist and refresh the
@@ -728,14 +769,106 @@ function startHybridReader(): void {
 
     // damageOnly: log is the authoritative source for all damage values
     const damageReader = new LogReader(lastLogPath, Config, forwardEvent,
-      { damageOnly: true })
+      { damageOnly: true, noGlobal: true })
+    activeDamageReader = damageReader
     stopDamageLog = damageReader.start()
   }
   console.log('[Basketweaver] Hybrid tracking active (Zeal hits + Log misses + Log damage)')
 }
 
-export function setTrackingSource(source: 'log' | 'hybrid'): void {
-  if (source === 'hybrid') {
+/** Newest eqlog_<name>_*.txt in `dir` (by mtime), or '' when there is none. */
+function findCharacterLog(dir: string, name: string): string {
+  if (!dir || !name) return ''
+  const prefix = `eqlog_${name}_`.toLowerCase()
+  let best = '', bestMtime = 0
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.toLowerCase().startsWith(prefix) || !/\.txt$/i.test(f)) continue
+      const full = path.join(dir, f)
+      try {
+        const m = fs.statSync(full).mtimeMs
+        if (m > bestMtime) { bestMtime = m; best = full }
+      } catch {}
+    }
+  } catch {}
+  return best
+}
+
+/** Zeal Full's only use of the chat log: debuff alerts and Technique of Master Wu, which the pipe can't see.
+ *  Swings, damage and crits still come only from the pipe (`noDamage`), so nothing is double counted.
+ *  `explicitPath` (user picked a file) wins; otherwise the log of the pipe's character in the last-used log folder. */
+function startZealLogSidecar(name: string, explicitPath = ''): void {
+  if (stopDamageLog) { stopDamageLog(); stopDamageLog = null }
+  activeDamageReader = null
+  let target = explicitPath
+  if (!target) {
+    const dir = lastLogPath ? path.dirname(lastLogPath) : path.dirname(loadLastLog() || '')
+    target = findCharacterLog(dir === '.' ? '' : dir, name)
+  }
+  if (!target || !fs.existsSync(target)) {
+    const message = `Debuff alerts / Master Wu need the chat log — none found${name ? ` for ${name}` : ''}. Use Settings > Select Log File.`
+    debugMonitor.logAnomaly('warn', 'zeal-log-sidecar', message, { name, dir: lastLogPath ? path.dirname(lastLogPath) : '' })
+    win?.webContents.send(IPC.GAME_EVENT, { type: EvType.WARNING_BANNER, ts: performance.now(), data: { message, level: 'warn' } })
+    return
+  }
+  lastLogPath = target
+  saveLastLog(target)
+  const reader = new LogReader(target, Config, forwardEvent, { noDamage: true })
+  activeDamageReader = reader
+  stopDamageLog = reader.start()
+  console.log(`[Basketweaver] Zeal Full: reading ${path.basename(target)} for debuff alerts / Master Wu`)
+  debugMonitor.logAnomaly('debug', 'zeal-log-sidecar', `Reading ${path.basename(target)} for debuff alerts / Master Wu`, { target })
+  win?.webContents.send(IPC.GAME_EVENT, { type: EvType.WARNING_BANNER, ts: performance.now(), data: { message: `Debuffs / Wu: ${path.basename(target)}`, level: 'info' } })
+}
+
+/** Zeal Full: the Zeal pipe is the data source for everything swing-related — swing hand
+ *  (mainhand/offhand), hits, misses and damage all come from the pipe's melee messages (Zeal 1.5.2+,
+ *  "/pipemelee on"), so nothing needs to be inferred from timing. The chat log is only tailed for
+ *  debuff alerts and Master Wu (see startZealLogSidecar). */
+function startZealFullReader(): void {
+  stopAllReaders()
+  Config.TRACKING_SOURCE = 'zealfull'
+  saveSettings()
+
+  let announcedName = ''
+  let sidecarName = ''
+  const zealReader = new ZealReader(Config, forwardEvent, (name) => {
+    identifiedCharacterName = name
+    // No log file names the character here, so the pipe's character IS the active player: it also
+    // drives the leaderboard name (as a log filename does in Log mode) and that character's weapons.
+    // Zeal itself only fills LEADERBOARD_CHARACTER_NAME when empty, which left the overlay stuck on
+    // whichever name was saved.
+    Config.LEADERBOARD_CHARACTER_NAME = name
+    applyCharacterWeapons(name, true)
+    updateOverlayAlwaysOnTop()
+    win?.webContents.send(IPC.CHARACTER_DETECTED, name)
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      settingsWin.webContents.send(IPC.CHARACTER_DETECTED, name)
+    }
+    // The overlay shows "No log file selected" until it is told a source exists; the banner reads
+    // "Log: Zeal - <character whose pipe was detected>" and follows a character switch.
+    if (announcedName !== name) {
+      announcedName = name
+      win?.webContents.send(IPC.LOG_SELECTED, `Zeal - ${name}`)
+    }
+    saveSettings()
+    // Last: applyCharacterWeapons above may restart this whole reader (attack type changed), which would
+    // tear a sidecar started earlier down again. Only the still-active reader may start it.
+    if (sidecarName !== name && activeZealReader === zealReader) { sidecarName = name; startZealLogSidecar(name) }
+  }, configDir(), { full: true })
+  activeZealReader = zealReader
+  stopZeal = zealReader.start()
+  console.log('[Basketweaver] Zeal Full tracking active (Zeal pipe + log sidecar for debuffs/Wu)')
+}
+
+function isZealSource(): boolean {
+  return Config.TRACKING_SOURCE === 'hybrid' || Config.TRACKING_SOURCE === 'zealfull'
+}
+
+export function setTrackingSource(source: 'log' | 'hybrid' | 'zealfull'): void {
+  if (source === 'zealfull') {
+    startZealFullReader()
+  } else if (source === 'hybrid') {
     startHybridReader()
   } else {
     if (lastLogPath) {
@@ -814,6 +947,11 @@ function updateOverlayAlwaysOnTop(): void {
 function handleLogSelected(p: string): void {
   lastLogPath = p
   saveLastLog(p)
+  if (Config.TRACKING_SOURCE === 'zealfull') {
+    // The pipe owns identity and swings; a picked log only feeds debuff alerts / Master Wu.
+    startZealLogSidecar('', p)
+    return
+  }
   // Auto-derive character name from log filename: eqlog_CharName_Server.txt
   const filename = path.basename(p)
   const m = filename.match(/^eqlog_([^_]+)_/i)
@@ -893,30 +1031,10 @@ function startLeaderboardRetryLoop(): void {
 function setupIPC(): void {
   ipcMain.on(IPC.QUIT, () => app.quit())
 
-  ipcMain.on(IPC.SELECT_LOG, async () => {
-    const p = await pickLogFile()
-    if (p) handleLogSelected(p)
-  })
-
-  ipcMain.on(IPC.SAVE_SETTINGS, () => saveSettings())
-
   ipcMain.on(IPC.FIGHT_HISTORY_UPDATE, (_e, fights: { label: string, full: string }[]) => updateFightHistory(fights))
 
   ipcMain.on(IPC.TOP_RECORDS_UPDATE, (_e, data: { crits: HitRecord[], hugeRounds: HitRecord[] }) => {
     updateTopRecords(data.crits, data.hugeRounds)
-  })
-
-  ipcMain.on(IPC.SET_OPACITY, (_e, val: number) => {
-    Config.WINDOW_OPACITY = val
-    win?.setOpacity(val)
-  })
-
-  ipcMain.on('resize-window', (_e, w: number, h: number) => {
-    if (!win) return
-    const [cx, cy] = win.getPosition()
-    win.setSize(w, h)
-    win.setPosition(cx, cy)
-    win.setResizable(false)
   })
 
   ipcMain.on('move-window-delta', (_e, dx: number, dy: number) => {
@@ -932,10 +1050,6 @@ function setupIPC(): void {
   ipcMain.on(IPC.RELEASE_MOUSE, () => win?.setIgnoreMouseEvents(true, { forward: true }))
 
   // Status reply from renderer (used by tray menu refresh)
-  ipcMain.on(IPC.STATUS_REPLY, (_e, data: { inCombat: boolean }) => {
-    // Forwarded — tray listener handles this
-  })
-
   ipcMain.handle(IPC.GET_LOG_CHARACTERS, () => {
     const dir = lastLogPath ? path.dirname(lastLogPath) : null
     if (!dir) return []
@@ -953,7 +1067,7 @@ function setupIPC(): void {
   })
 
   ipcMain.handle(IPC.ZEAL_STATUS_GET, () => {
-    if (Config.TRACKING_SOURCE !== 'hybrid' || !activeZealReader) {
+    if (!isZealSource() || !activeZealReader) {
       return {
         pipeConnected: false, characterName: '', msSinceLastSwingData: null,
         eqProcessFound: false, lastPipeError: null, scanError: null,
@@ -968,14 +1082,14 @@ function setupIPC(): void {
     // never open Settings or know zeal-reader.log exists, so without this the only
     // report that reaches the developer is "it doesn't work," with none of the detail
     // (which error code, which OS build, packaged vs dev) needed to fix the real cause.
-    const status = Config.TRACKING_SOURCE === 'hybrid' && activeZealReader
+    const status = isZealSource() && activeZealReader
       ? activeZealReader.getStatus()
       : null
     const lines = [
       `Basketweaver ${app.getVersion()} (${app.isPackaged ? 'packaged' : 'dev'})`,
       `OS: ${process.platform} ${os.release()} (${process.arch})`,
       `TRACKING_SOURCE: ${Config.TRACKING_SOURCE}`,
-      `eqProcessFound: ${status?.eqProcessFound ?? 'n/a (not in hybrid mode)'}`,
+      `eqProcessFound: ${status?.eqProcessFound ?? 'n/a (not in a Zeal tracking mode)'}`,
       `pipeConnected: ${status?.pipeConnected ?? 'n/a'}`,
       `scanError: ${status?.scanError ?? 'none'}`,
       `lastPipeError: ${status?.lastPipeError ?? 'none'}`,
@@ -987,6 +1101,7 @@ function setupIPC(): void {
 
   ipcMain.handle(IPC.ZEAL_LOG_OPEN, async () => {
     const logPath = path.join(configDir(), 'zeal-reader.log')
+    flushCappedLogs()   // the file may be a few hundred ms behind
     if (!fs.existsSync(logPath)) {
       fs.writeFileSync(logPath, '', 'utf8')
     }
@@ -998,6 +1113,62 @@ function setupIPC(): void {
   // that main-process classification tracing and anomaly detection write to.
   ipcMain.on(IPC.DEBUG_LOG_EVENT, (_e, entry: DebugEntryInput) => {
     debugMonitor.record(entry)
+  })
+
+  // ── Weave Trace (opt-in high-detail recording; Settings → Weave Trace) ──
+  ipcMain.on(IPC.WEAVE_TRACE_ENTRY, (_e, entry: TraceEntry) => {
+    if (entry && typeof entry.t === 'number' && typeof entry.kind === 'string') weaveTrace.recordEntry(entry)
+  })
+  ipcMain.handle(IPC.WEAVE_TRACE_STATUS, () => ({ active: weaveTrace.active, count: weaveTrace.count }))
+  ipcMain.handle(IPC.WEAVE_TRACE_SET, (_e, on: boolean) => {
+    if (on) weaveTrace.start(); else weaveTrace.stop()
+    win?.webContents.send(IPC.WEAVE_TRACE_STATE, weaveTrace.active)
+    return { active: weaveTrace.active, count: weaveTrace.count }
+  })
+  ipcMain.handle(IPC.WEAVE_TRACE_EXPORT, async (): Promise<{ ok: boolean; path?: string; error?: string; count?: number }> => {
+    const entries = weaveTrace.getSorted()
+    if (entries.length === 0) return { ok: false, error: 'nothing recorded' }
+    const header = {
+      generatedAt: new Date().toISOString(),
+      appVersion: app.getVersion(),
+      trackingSource: Config.TRACKING_SOURCE,
+      recordingStartedAtEpochMs: weaveTrace.startedAtEpoch,
+      entryCount: entries.length,
+      oldestEntriesDropped: weaveTrace.droppedCount,
+      timeNote: "t = epoch ms (sub-ms). src 'pipe' = raw Zeal pipe data, 'main' = main-process classification, " +
+        "'renderer' = overlay (rt = overlay clock; runway.* are ms relative to that entry's rt).",
+      config: {
+        MAINHAND_ATTACK_TYPE: Config.MAINHAND_ATTACK_TYPE, BASE_WEAPON_DELAY: Config.BASE_WEAPON_DELAY,
+        OFFHAND_WEAPON_DELAY: Config.OFFHAND_WEAPON_DELAY, PUNCH_INTERVAL: Config.PUNCH_INTERVAL,
+        GOOD_WINDOW: Config.GOOD_WINDOW, WEAVE_WINDOW_MS: Config.WEAVE_WINDOW_MS,
+        LATENCY_COMPENSATION: Config.LATENCY_COMPENSATION, KEYSTROKE_GRADING: Config.KEYSTROKE_GRADING,
+        INFERRED_DW_CHECKS: Config.INFERRED_DW_CHECKS, DW_ROLL_FAIL_DELAY_MS: Config.DW_ROLL_FAIL_DELAY_MS,
+        DW_KEY_AFTER_MAINHAND_MS: Config.DW_KEY_AFTER_MAINHAND_MS, POSITIVE_AUDIO_IN_WINDOW: Config.POSITIVE_AUDIO_IN_WINDOW,
+        FIST_SOUND_ON_MISS: Config.FIST_SOUND_ON_MISS, WEAVE_KEY_CODE: Config.WEAVE_KEY_CODE,
+        OFFHAND_CRUSH_ENABLED: Config.OFFHAND_CRUSH_ENABLED, DYNAMIC_WEAVING: Config.DYNAMIC_WEAVING,
+      },
+    }
+    const saveOptions = {
+      title: 'Export Weave Trace',
+      defaultPath: path.join(app.getPath('documents'), `basketweaver-weave-trace-${Date.now()}.json`),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    }
+    // Parent the dialog to the Settings window (where the button is). Parented to the overlay it can
+    // open behind Settings and look like nothing happened.
+    const parent = settingsWin && !settingsWin.isDestroyed() ? settingsWin : win
+    if (parent && !parent.isDestroyed()) parent.focus()
+    const result = parent ? await dialog.showSaveDialog(parent, saveOptions) : await dialog.showSaveDialog(saveOptions)
+    if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
+    try {
+      // One entry per line so the file can be grepped / diffed / read in order.
+      const NL = String.fromCharCode(10)
+      const body = '{"header":' + JSON.stringify(header) + ',' + NL + '"entries":[' + NL +
+        entries.map(e => JSON.stringify(e)).join(',' + NL) + NL + ']}' + NL
+      fs.writeFileSync(result.filePath, redact(body), 'utf8')
+      return { ok: true, path: result.filePath, count: entries.length }
+    } catch (err) {
+      return { ok: false, error: String(err) }
+    }
   })
 
   ipcMain.handle(IPC.DEBUG_EXPORT, async (): Promise<{ ok: boolean; path?: string; error?: string }> => {
@@ -1018,15 +1189,12 @@ function setupIPC(): void {
   })
 
   ipcMain.handle(IPC.SETTINGS_GET, () => ({
+    ...Object.fromEntries(SETTING_KEYS.map(k => [k, (Config as Record<string, unknown>)[k]])),   // schema-driven keys
     APP_VERSION:              app.getVersion(),
     VOLUME_MASTER:            Config.VOLUME_MASTER,
     VOLUME_PROC:              Config.VOLUME_PROC,
     VOLUME_EPIC:              Config.VOLUME_EPIC,
     VOLUME_WU:                Config.VOLUME_WU,
-    CRIT_DAMAGE_THRESHOLD:    Config.CRIT_DAMAGE_THRESHOLD,
-    HUGE_ROUND_THRESHOLD:     Config.HUGE_ROUND_THRESHOLD,
-    WU_PROC_CHANCE:           Config.WU_PROC_CHANCE,
-    WU_DAMAGE_THRESHOLD:      Config.WU_DAMAGE_THRESHOLD,
     TRACKING_SOURCE:          Config.TRACKING_SOURCE,
     OVERLAY_STYLE:            Config.OVERLAY_STYLE,
     BASE_WEAPON_DELAY:        Config.BASE_WEAPON_DELAY,
@@ -1034,66 +1202,44 @@ function setupIPC(): void {
     OFFHAND_WEAPON_DELAY:     Config.OFFHAND_WEAPON_DELAY,
     OFFHAND_WEAPON_NAME:      Config.OFFHAND_WEAPON_NAME,
     PUNCH_INTERVAL:           Config.PUNCH_INTERVAL,
-    CHARACTER_LEVEL:          Config.CHARACTER_LEVEL,
     TARGET_POSITION_PCT:      Config.TARGET_POSITION_PCT,
-    TARGET_OFFSET:            Config.TARGET_OFFSET,
-    LATENCY_COMPENSATION:     Config.LATENCY_COMPENSATION,
-    CLIP_AUTO:                Config.CLIP_AUTO,
-    CLIP_DETECTION_WINDOW:    Config.CLIP_DETECTION_WINDOW,
     WINDOW_OPACITY:           Config.WINDOW_OPACITY,
     DYNAMIC_WEAVING:          Config.DYNAMIC_WEAVING,
     SHOW_OFFHAND_TIMER:       Config.SHOW_OFFHAND_TIMER,
-    KEYSTROKE_GRADING:        Config.KEYSTROKE_GRADING,
-    SHOW_ALL_CRITS:               Config.SHOW_ALL_CRITS,
-    POSITIVE_AUDIO_IN_WINDOW:     Config.POSITIVE_AUDIO_IN_WINDOW,
-    FIST_SOUND_ON_MISS:       Config.FIST_SOUND_ON_MISS,
     BUFF_SOUND_ENABLED:       Config.BUFF_SOUND_ENABLED,
-    ROOT_ALERT_MODE:          Config.ROOT_ALERT_MODE,
-    TASH_ALERT_MODE:          Config.TASH_ALERT_MODE,
-    SLOW_ALERT_MODE:          Config.SLOW_ALERT_MODE,
-    SNARE_ALERT_MODE:         Config.SNARE_ALERT_MODE,
-    ENRAGE_ALERT_MODE:        Config.ENRAGE_ALERT_MODE,
-    ROOT_AUDIO_DEBOUNCE_MS:   Config.ROOT_AUDIO_DEBOUNCE_MS,
-    TASH_AUDIO_DEBOUNCE_MS:   Config.TASH_AUDIO_DEBOUNCE_MS,
-    SLOW_AUDIO_DEBOUNCE_MS:   Config.SLOW_AUDIO_DEBOUNCE_MS,
-    SNARE_AUDIO_DEBOUNCE_MS:  Config.SNARE_AUDIO_DEBOUNCE_MS,
-    ENRAGE_AUDIO_DEBOUNCE_MS: Config.ENRAGE_AUDIO_DEBOUNCE_MS,
     AUDIO_ENABLED:            Config.AUDIO_ENABLED,
     WINDOW_PINNED:            Config.WINDOW_PINNED,
     CLICK_THROUGH_ENABLED:    Config.CLICK_THROUGH_ENABLED,
     ALWAYS_ON_TOP_MODE:       Config.ALWAYS_ON_TOP_MODE,
     AUTO_DETECT_LOG:          Config.AUTO_DETECT_LOG,
     LEADERBOARD_CHARACTER_NAME: Config.LEADERBOARD_CHARACTER_NAME,
-    LEADERBOARD_OPT_OUT:        Config.LEADERBOARD_OPT_OUT,
     IGNORED_CHARACTERS:         Config.IGNORED_CHARACTERS,
     ROGUE_MODE_ENABLED:         Config.ROGUE_MODE_ENABLED,
     ROGUE_BACKSTAB_SET_NAME:    Config.ROGUE_BACKSTAB_SET_NAME,
-    ROGUE_BACKSTAB_WINDOW_MS:   Config.ROGUE_BACKSTAB_WINDOW_MS,
     ROGUE_MAX_HIT_TRACKING_ENABLED: Config.ROGUE_MAX_HIT_TRACKING_ENABLED,
     ROGUE_EVADE_TRACKING_ENABLED: Config.ROGUE_EVADE_TRACKING_ENABLED,
     ROGUE_HASTENED_STEALTH_RANK: Config.ROGUE_HASTENED_STEALTH_RANK,
-    TRIPLE_ATTACK_DETECTION_ENABLED: Config.TRIPLE_ATTACK_DETECTION_ENABLED,
-    WEAVE_EXPLODE_ENABLED:        Config.WEAVE_EXPLODE_ENABLED,
-    OFFHAND_CRUSH_ENABLED:        Config.OFFHAND_CRUSH_ENABLED,
-    WEAVE_BANDOLIER_OFF_DELAY_MS: Config.WEAVE_BANDOLIER_OFF_DELAY_MS,
-    AUDIO_DEBOUNCE_MS:            Config.AUDIO_DEBOUNCE_MS,
-    WEAVE_WINDOW_MS:              Config.WEAVE_WINDOW_MS,
-    DW_ROLL_FAIL_DELAY_MS:        Config.DW_ROLL_FAIL_DELAY_MS,
-    INFERRED_DW_CHECKS:           Config.INFERRED_DW_CHECKS,
     MAINHAND_ATTACK_TYPE:         Config.MAINHAND_ATTACK_TYPE,
     WEAVE_KEY_CODE:               Config.WEAVE_KEY_CODE,
     WEAVE_KEY_DISPLAY:            Config.WEAVE_KEY_DISPLAY,
-    WEAVE_KEY2_CODE:              Config.WEAVE_KEY2_CODE,
-    WEAVE_KEY2_DISPLAY:           Config.WEAVE_KEY2_DISPLAY,
   }))
 
   ipcMain.on(IPC.SETTINGS_SET, (_e, { key, value }: { key: string; value: unknown }) => {
+    // Schema-driven settings: validate → assign → mirror to the overlay → save.
+    const def = SETTINGS[key]
+    if (def) {
+      const v = coerceSetting(def, value)
+      if (v === undefined) return
+      ;(Config as Record<string, unknown>)[key] = v
+      if (def.overlay) win?.webContents.send(IPC.CONFIG_PATCH, { [key]: v })
+      saveSettings()
+      return
+    }
     switch (key) {
       case 'VOLUME_MASTER':
       case 'VOLUME_PROC':
       case 'VOLUME_EPIC':
       case 'VOLUME_WU':
-      case 'AUDIO_DEBOUNCE_MS':
         (Config as any)[key] = value
         win?.webContents.send(IPC.SET_VOLUMES, {
           master:     Config.VOLUME_MASTER,
@@ -1104,21 +1250,8 @@ function setupIPC(): void {
         })
         break
 
-      case 'CRIT_DAMAGE_THRESHOLD':
-      case 'HUGE_ROUND_THRESHOLD':
-      case 'WU_PROC_CHANCE':
-      case 'WU_DAMAGE_THRESHOLD':
-        (Config as any)[key] = value
-        win?.webContents.send(IPC.SET_THRESHOLDS, {
-          critDamage: Config.CRIT_DAMAGE_THRESHOLD,
-          hugeRound:  Config.HUGE_ROUND_THRESHOLD,
-          wuChance:   Config.WU_PROC_CHANCE,
-          wuDamageThreshold: Config.WU_DAMAGE_THRESHOLD,
-        })
-        break
-
       case 'TRACKING_SOURCE':
-        setTrackingSource(value as 'log' | 'hybrid')
+        setTrackingSource(value as 'log' | 'hybrid' | 'zealfull')
         return  // setTrackingSource already calls saveSettings
 
       case 'OVERLAY_STYLE':
@@ -1138,6 +1271,7 @@ function setupIPC(): void {
         break
 
       case 'TARGET_POSITION_PCT':
+        Config.TARGET_POSITION_PCT = value as number
         win?.webContents.send(IPC.SET_TARGET_POSITION, value)
         break
 
@@ -1157,13 +1291,6 @@ function setupIPC(): void {
         if (Config.BUFF_SOUND_ENABLED !== value) {
           Config.BUFF_SOUND_ENABLED = value as boolean
           win?.webContents.send(IPC.TOGGLE_BUFF_SOUND)
-        }
-        break
-
-      case 'FIST_SOUND_ON_MISS':
-        if (Config.FIST_SOUND_ON_MISS !== value) {
-          Config.FIST_SOUND_ON_MISS = value as boolean
-          win?.webContents.send(IPC.TOGGLE_FIST_MISS_SOUND)
         }
         break
 
@@ -1202,81 +1329,9 @@ function setupIPC(): void {
         }
         break
 
-      case 'SHOW_ALL_CRITS':
-        Config.SHOW_ALL_CRITS = value as boolean
-        win?.webContents.send(IPC.SET_SHOW_ALL_CRITS, value)
-        break
-
-      case 'KEYSTROKE_GRADING':
-        Config.KEYSTROKE_GRADING = value as boolean
-        win?.webContents.send(IPC.SET_KEYSTROKE_GRADING, value)
-        break
-
-      case 'POSITIVE_AUDIO_IN_WINDOW':
-        Config.POSITIVE_AUDIO_IN_WINDOW = value as boolean
-        win?.webContents.send(IPC.SET_POSITIVE_AUDIO_IN_WINDOW, value)
-        break
-
-      case 'ROOT_ALERT_MODE':
-      case 'TASH_ALERT_MODE':
-      case 'SLOW_ALERT_MODE':
-      case 'SNARE_ALERT_MODE':
-      case 'ENRAGE_ALERT_MODE':
-        (Config as any)[key] = value
-        win?.webContents.send(IPC.SET_DEBUFF_ALERTS, {
-          root:   Config.ROOT_ALERT_MODE,
-          tash:   Config.TASH_ALERT_MODE,
-          slow:   Config.SLOW_ALERT_MODE,
-          snare:  Config.SNARE_ALERT_MODE,
-          enrage: Config.ENRAGE_ALERT_MODE,
-        })
-        break
-
-      case 'ROOT_AUDIO_DEBOUNCE_MS':
-      case 'TASH_AUDIO_DEBOUNCE_MS':
-      case 'SLOW_AUDIO_DEBOUNCE_MS':
-      case 'SNARE_AUDIO_DEBOUNCE_MS':
-      case 'ENRAGE_AUDIO_DEBOUNCE_MS':
-        (Config as any)[key] = value
-        win?.webContents.send(IPC.SET_DEBUFF_AUDIO_DEBOUNCE, {
-          root:   Config.ROOT_AUDIO_DEBOUNCE_MS,
-          tash:   Config.TASH_AUDIO_DEBOUNCE_MS,
-          slow:   Config.SLOW_AUDIO_DEBOUNCE_MS,
-          snare:  Config.SNARE_AUDIO_DEBOUNCE_MS,
-          enrage: Config.ENRAGE_AUDIO_DEBOUNCE_MS,
-        })
-        break
-
       case 'PUNCH_INTERVAL':
         Config.PUNCH_INTERVAL = value as number
         win?.webContents.send(IPC.SET_PUNCH_INTERVAL, value)
-        break
-
-      case 'CHARACTER_LEVEL':
-        Config.CHARACTER_LEVEL = value as number
-        win?.webContents.send(IPC.SET_CHARACTER_LEVEL, value)
-        break
-
-      case 'WEAVE_WINDOW_MS':
-        Config.WEAVE_WINDOW_MS = value as number
-        win?.webContents.send(IPC.SET_WEAVE_WINDOW_MS, value)
-        break
-
-      case 'ROGUE_BACKSTAB_WINDOW_MS': {
-        const ms = Math.min(800, Math.max(100, value as number))
-        Config.ROGUE_BACKSTAB_WINDOW_MS = ms
-        win?.webContents.send(IPC.SET_ROGUE_BACKSTAB_WINDOW_MS, ms)
-        break
-      }
-
-      case 'DW_ROLL_FAIL_DELAY_MS':
-        Config.DW_ROLL_FAIL_DELAY_MS = value as number
-        win?.webContents.send(IPC.SET_DW_ROLL_FAIL_DELAY_MS, value)
-        break
-
-      case 'INFERRED_DW_CHECKS':
-        Config.INFERRED_DW_CHECKS = value as boolean
-        win?.webContents.send(IPC.SET_INFERRED_DW_CHECKS, value)
         break
 
       case 'BASE_WEAPON_DELAY':
@@ -1293,7 +1348,9 @@ function setupIPC(): void {
       case 'MAINHAND_ATTACK_TYPE':
         Config.MAINHAND_ATTACK_TYPE = value as 'crush' | 'slash' | 'pierce' | 'punch'
         // Restart reader to recompile verb patterns
-        if (Config.TRACKING_SOURCE === 'hybrid') {
+        if (Config.TRACKING_SOURCE === 'zealfull') {
+          startZealFullReader()
+        } else if (Config.TRACKING_SOURCE === 'hybrid') {
           startHybridReader()
         } else if (lastLogPath) {
           startReader(lastLogPath)
@@ -1303,10 +1360,6 @@ function setupIPC(): void {
 
       case 'LEADERBOARD_CHARACTER_NAME':
         (Config as any)[key] = value
-        break
-
-      case 'LEADERBOARD_OPT_OUT':
-        Config.LEADERBOARD_OPT_OUT = value as boolean
         break
 
       case 'IGNORED_CHARACTERS':
@@ -1327,20 +1380,6 @@ function setupIPC(): void {
         Config.ROGUE_BACKSTAB_SET_NAME = value as string
         break
 
-      case 'TRIPLE_ATTACK_DETECTION_ENABLED':
-        if (Config.TRIPLE_ATTACK_DETECTION_ENABLED !== value) {
-          Config.TRIPLE_ATTACK_DETECTION_ENABLED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_TRIPLE_ATTACK_DETECTION, Config.TRIPLE_ATTACK_DETECTION_ENABLED)
-        }
-        break
-
-      case 'WEAVE_EXPLODE_ENABLED':
-        if (Config.WEAVE_EXPLODE_ENABLED !== value) {
-          Config.WEAVE_EXPLODE_ENABLED = value as boolean
-          win?.webContents.send(IPC.TOGGLE_WEAVE_EXPLODE, Config.WEAVE_EXPLODE_ENABLED)
-        }
-        break
-
       case 'AUTO_DETECT_LOG':
         Config.AUTO_DETECT_LOG = value as boolean
         if (Config.AUTO_DETECT_LOG) {
@@ -1358,14 +1397,6 @@ function setupIPC(): void {
         Config.WEAVE_KEY_DISPLAY = value as string
         break
 
-      case 'WEAVE_KEY2_CODE':
-        Config.WEAVE_KEY2_CODE = value as number
-        break
-
-      case 'WEAVE_KEY2_DISPLAY':
-        Config.WEAVE_KEY2_DISPLAY = value as string
-        break
-
       default:
         // Simple Config update (BASE_WEAPON_DELAY, PUNCH_INTERVAL, TARGET_OFFSET,
         // LATENCY_COMPENSATION, CLIP_AUTO, CLIP_DETECTION_WINDOW, KEYSTROKE_GRADING, etc.)
@@ -1375,7 +1406,7 @@ function setupIPC(): void {
   })
 
   ipcMain.on(IPC.OPEN_SETTINGS, () => createSettingsWindow())
-  ipcMain.on('close-settings', () => { learnKeyHandler = null; learnKeyHandler2 = null; settingsWin?.close() })
+  ipcMain.on('close-settings', () => { learnKeyHandler = null; settingsWin?.close() })
   setupWeaveKeyLearnIPC()
 
   // Settings-window action buttons that mirror tray one-shot actions.
@@ -1453,8 +1484,6 @@ function setupIPC(): void {
     leaderboardManager.markUploadFailed(record.id)
     return { ok: false, error: 'Upload failed — see leaderboard-upload.log' }
   })
-
-  ipcMain.on(IPC.LEADERBOARD_OPEN, () => createLeaderboardWindow())
 
   // Dev-only hook so the rank banner/fanfare can be triggered on demand
   // (e.g. via the V8 inspector) without needing a real top-3 upload.
@@ -1626,9 +1655,8 @@ function uiohookKeyName(code: number): string {
   return name
 }
 
-// One-shot learn handlers — set while settings window is in learn mode (one per key slot)
-let learnKeyHandler:  ((e: { keycode: number }) => void) | null = null
-let learnKeyHandler2: ((e: { keycode: number }) => void) | null = null
+// One-shot learn handler — set while the settings window is in learn mode
+let learnKeyHandler: ((e: { keycode: number }) => void) | null = null
 
 function startWeaveKeyMonitor(): void {
   try {
@@ -1642,13 +1670,10 @@ function startWeaveKeyMonitor(): void {
         learnKeyHandler(event)
         return
       }
-      if (learnKeyHandler2) {
-        learnKeyHandler2(event)
-        return
-      }
       // Normal monitoring
-      if ((Config.WEAVE_KEY_CODE !== 0 && event.keycode === Config.WEAVE_KEY_CODE) ||
-          (Config.WEAVE_KEY2_CODE !== 0 && event.keycode === Config.WEAVE_KEY2_CODE)) {
+      if (Config.WEAVE_KEY_CODE !== 0 && event.keycode === Config.WEAVE_KEY_CODE) {
+        // Only the configured weave key is ever recorded — never other keystrokes.
+        if (weaveTrace.active) weaveTrace.record('main', 'key-hook', { keycode: event.keycode })
         if (win && !win.isDestroyed()) {
           win.webContents.send('weave-key-pressed', performance.now())
         }
@@ -1665,7 +1690,6 @@ function startWeaveKeyMonitor(): void {
 
 function setupWeaveKeyLearnIPC(): void {
   ipcMain.on('weave-key-learn-start', () => {
-    learnKeyHandler2 = null   // cancel any in-progress key-2 learn
     if (!uIOhookInstance) {
       settingsWin?.webContents.send('weave-key-learned', null)
       return
@@ -1682,26 +1706,6 @@ function setupWeaveKeyLearnIPC(): void {
 
   ipcMain.on('weave-key-learn-cancel', () => {
     learnKeyHandler = null
-  })
-
-  ipcMain.on('weave-key-learn-start-2', () => {
-    learnKeyHandler = null    // cancel any in-progress key-1 learn
-    if (!uIOhookInstance) {
-      settingsWin?.webContents.send('weave-key-learned-2', null)
-      return
-    }
-    learnKeyHandler2 = (event) => {
-      learnKeyHandler2 = null
-      const display = uiohookKeyName(event.keycode)
-      Config.WEAVE_KEY2_CODE    = event.keycode
-      Config.WEAVE_KEY2_DISPLAY = display
-      saveSettings()
-      settingsWin?.webContents.send('weave-key-learned-2', { keycode: event.keycode, display })
-    }
-  })
-
-  ipcMain.on('weave-key-learn-cancel-2', () => {
-    learnKeyHandler2 = null
   })
 }
 
@@ -1776,7 +1780,7 @@ app.whenReady().then(async () => {
   updateUserTasks()
 
   // Create tray
-  createTray(win!, () => app.quit(), saveSettings, async () => {
+  appTray = createTray(win!, () => app.quit(), saveSettings, async () => {
     const p = await pickLogFile()
     if (p) handleLogSelected(p)
   }, resetWindowPosition, createSettingsWindow, createLeaderboardWindow)
@@ -1796,17 +1800,17 @@ app.whenReady().then(async () => {
       name:  Config.OFFHAND_WEAPON_NAME,
     })
     win!.webContents.send(IPC.SET_BASE_WEAPON_DELAY, Config.BASE_WEAPON_DELAY)
-    win!.webContents.send(IPC.SET_CHARACTER_LEVEL, Config.CHARACTER_LEVEL)
-    win!.webContents.send(IPC.SET_ROGUE_BACKSTAB_WINDOW_MS, Config.ROGUE_BACKSTAB_WINDOW_MS)
+    // All plain schema settings in one message (replaces ~25 per-setting sends); the overlay starts from defaults.
+    win!.webContents.send(IPC.CONFIG_PATCH, overlayPatch())
+    win!.webContents.send(IPC.SET_TARGET_POSITION, Config.TARGET_POSITION_PCT)
+    // The overlay's AudioManager starts with sound ON; make it match the saved setting (it used to be skipped,
+    // so Settings could show "Audio Enabled" off while sounds played, and ticking it then muted everything).
+    if (!Config.AUDIO_ENABLED)      win!.webContents.send(IPC.TOGGLE_AUDIO)
+    if (!Config.BUFF_SOUND_ENABLED) win!.webContents.send(IPC.TOGGLE_BUFF_SOUND)
     // The renderer's Config starts at the ROGUE_MODE_ENABLED default (false) —
     // it only ever learns otherwise via this TOGGLE_ROGUE_MODE sync, so a fresh
     // window load with Rogue Mode persisted ON needs it pushed explicitly here.
     win!.webContents.send(IPC.TOGGLE_ROGUE_MODE, Config.ROGUE_MODE_ENABLED)
-    // Renderer's Config starts at the TRIPLE_ATTACK_DETECTION_ENABLED default (true) —
-    // push explicitly so a persisted "off" takes effect on a fresh window load.
-    win!.webContents.send(IPC.TOGGLE_TRIPLE_ATTACK_DETECTION, Config.TRIPLE_ATTACK_DETECTION_ENABLED)
-    // Same reasoning as above, for the WEAVE_EXPLODE_ENABLED default (true).
-    win!.webContents.send(IPC.TOGGLE_WEAVE_EXPLODE, Config.WEAVE_EXPLODE_ENABLED)
     if (!Config.DYNAMIC_WEAVING)    win!.webContents.send(IPC.TOGGLE_DYNAMIC_WEAVING)
     if (!Config.SHOW_OFFHAND_TIMER) win!.webContents.send(IPC.TOGGLE_OFFHAND_TIMER)
 
@@ -1818,36 +1822,19 @@ app.whenReady().then(async () => {
       wu:         Config.VOLUME_WU,
       debounceMs: Config.AUDIO_DEBOUNCE_MS,
     })
-    win!.webContents.send(IPC.SET_THRESHOLDS, {
-      critDamage: Config.CRIT_DAMAGE_THRESHOLD,
-      hugeRound:  Config.HUGE_ROUND_THRESHOLD,
-      wuChance:   Config.WU_PROC_CHANCE,
-      wuDamageThreshold: Config.WU_DAMAGE_THRESHOLD,
-    })
     // Sync pinned state
     if (!Config.WINDOW_PINNED) win!.webContents.send(IPC.TOGGLE_PIN)
     // Sync click-through state
     if (Config.CLICK_THROUGH_ENABLED) win!.webContents.send(IPC.SET_CLICK_THROUGH, true)
-    // Sync show-all-crits and positive-audio-in-window states
-    if (Config.SHOW_ALL_CRITS)           win!.webContents.send(IPC.SET_SHOW_ALL_CRITS, true)
-    if (Config.POSITIVE_AUDIO_IN_WINDOW) win!.webContents.send(IPC.SET_POSITIVE_AUDIO_IN_WINDOW, true)
-    if (Config.KEYSTROKE_GRADING)        win!.webContents.send(IPC.SET_KEYSTROKE_GRADING, true)
-    win!.webContents.send(IPC.SET_DEBUFF_ALERTS, {
-      root:   Config.ROOT_ALERT_MODE,
-      tash:   Config.TASH_ALERT_MODE,
-      slow:   Config.SLOW_ALERT_MODE,
-      snare:  Config.SNARE_ALERT_MODE,
-      enrage: Config.ENRAGE_ALERT_MODE,
-    })
-    win!.webContents.send(IPC.SET_DEBUFF_AUDIO_DEBOUNCE, {
-      root:   Config.ROOT_AUDIO_DEBOUNCE_MS,
-      tash:   Config.TASH_AUDIO_DEBOUNCE_MS,
-      slow:   Config.SLOW_AUDIO_DEBOUNCE_MS,
-      snare:  Config.SNARE_AUDIO_DEBOUNCE_MS,
-      enrage: Config.ENRAGE_AUDIO_DEBOUNCE_MS,
-    })
-    if (Config.INFERRED_DW_CHECKS)       win!.webContents.send(IPC.SET_INFERRED_DW_CHECKS, true)
+    win!.webContents.send(IPC.WEAVE_TRACE_STATE, weaveTrace.active)   // overlay reloads (style switch) keep recording
 
+    if (Config.TRACKING_SOURCE === 'zealfull') {
+      // The Zeal pipe drives swings; the last-used log folder is only needed for debuff alerts / Master Wu.
+      const logPath = loadLastLog()
+      if (logPath) lastLogPath = logPath
+      startZealFullReader()
+      return
+    }
     if (Config.TRACKING_SOURCE === 'hybrid') {
       const logPath = loadLastLog()
       if (logPath) {
@@ -1875,6 +1862,8 @@ app.whenReady().then(async () => {
     if (Config.AUTO_DETECT_LOG) startAutoDetect()
   })
 })
+
+app.on('before-quit', () => { flushSettings(); flushCappedLogs(); appTray?.destroy() })
 
 app.on('window-all-closed', () => {
   stopAllReaders()

@@ -65,10 +65,6 @@ function getNestedVal(rec: EncounterRecord, col: string): unknown {
   return v
 }
 
-function gradeClass(grade: string): string {
-  return `grade-${grade}` in document.documentElement.style ? '' : `grade-${grade}`
-}
-
 // ── Render ────────────────────────────────────────────────────
 
 function filtered(): R[] {

@@ -12,7 +12,11 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
     "dist:debug": "npm run build:debug && electron-builder --dir",
-    "manual": "md-to-pdf MANUAL.md"
+    "manual": "md-to-pdf MANUAL.md",
+    "test": "vitest run",
+    "check": "electron-vite build && vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.web.json --noUnusedLocals",
+    "typecheck:main": "tsc --noEmit -p tsconfig.node.json --module esnext --moduleResolution bundler --noUnusedLocals"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
@@ -21,7 +25,8 @@
     "electron-vite": "^2.3.0",
     "md-to-pdf": "^5.2.5",
     "typescript": "^5.4.0",
-    "vite": "^5.0.0"
+    "vite": "^5.0.0",
+    "vitest": "^2.1.9"
   },
   "dependencies": {
     "@vercel/postgres": "^0.10.0",

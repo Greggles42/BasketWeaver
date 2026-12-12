@@ -16,9 +16,6 @@ declare global {
       startWeaveKeyLearn(): void
       cancelWeaveKeyLearn(): void
       onWeaveKeyLearned(cb: (result: { keycode: number; display: string } | null) => void): void
-      startWeaveKeyLearn2(): void
-      cancelWeaveKeyLearn2(): void
-      onWeaveKeyLearned2(cb: (result: { keycode: number; display: string } | null) => void): void
       getLogCharacters(): Promise<string[]>
       getZealStatus(): Promise<{
         pipeConnected: boolean; characterName: string; msSinceLastSwingData: number | null
@@ -28,6 +25,9 @@ declare global {
       openZealLog(): Promise<string | null>
       copyZealDiagnostics(): Promise<boolean>
       exportDebugReport(): Promise<{ ok: boolean; path?: string; error?: string }>
+      weaveTraceSet(on: boolean): Promise<{ active: boolean; count: number }>
+      weaveTraceStatus(): Promise<{ active: boolean; count: number }>
+      weaveTraceExport(): Promise<{ ok: boolean; path?: string; error?: string; count?: number }>
       triggerAction(action: string): void
     }
   }
@@ -498,6 +498,66 @@ async function init(): Promise<void> {
     })
   }
 
+  // ── Show/hide the debug tools (off by default) ───────────────
+  {
+    const cb = document.getElementById('showDebugOptions') as HTMLInputElement | null
+    const apply = (on: boolean): void => { document.body.classList.toggle('show-debug', on) }
+    const initial = (s.SHOW_DEBUG_OPTIONS as boolean | undefined) ?? false
+    if (cb) {
+      cb.checked = initial
+      cb.addEventListener('change', () => {
+        apply(cb.checked)
+        window.settingsAPI.setSetting('SHOW_DEBUG_OPTIONS', cb.checked)
+      })
+    }
+    apply(initial)
+  }
+
+  // ── Grey out settings the selected tracking source never uses ────
+  // Which source feeds which feature (verified against the readers): debuff alerts and Technique of
+  // Master Wu read the chat log in every mode (Zeal Full tails it as a sidecar); the mainhand attack verb and "offhand same
+  // attack type" only matter to log parsing; "Weave Off Delay" is only read by the Zeal reader.
+  const MODE_LABEL: Record<string, string> = { log: 'Log File', hybrid: 'Hybrid', zealfull: 'Zeal Full' }
+  const MODE_HELP: Record<string, string> = {
+    log:      'Reads your EverQuest chat log file. Works everywhere; needs the log file selected (auto-detected by default).',
+    hybrid:   'Recommended with Zeal: swings and weaves come from the Zeal pipe, misses/damage/debuffs from the chat log.',
+    zealfull: 'Swings, hands, hits and misses come from the Zeal pipe (needs "/pipemelee on", Zeal 1.5.2+). The chat log is only read for debuff alerts and Master Wu — it is found automatically from your character name, or use Select Log File.',
+  }
+  function applyTrackingAvailability(mode: string): void {
+    const help = document.getElementById('trackingModeHelp')
+    if (help) help.textContent = MODE_HELP[mode] ?? ''
+    document.querySelectorAll<HTMLElement>('[data-modes]').forEach(el => {
+      const allowed = (el.dataset.modes ?? '').split(',')
+      // Always-visible chip saying where the setting applies (only for settings that are not used in every mode).
+      if (allowed.length < 3) {
+        const host = el.classList.contains('section') ? el.querySelector<HTMLElement>('.section-title') : el.querySelector<HTMLElement>('label')
+        if (host && !host.querySelector('.mode-chip')) {
+          const chip = document.createElement('span')
+          chip.className = 'mode-chip'
+          chip.textContent = allowed.map(m => MODE_LABEL[m] ?? m).join(' · ') + ' only'
+          host.appendChild(chip)
+        }
+      }
+      const off = !allowed.includes(mode)
+      el.classList.toggle('mode-disabled', off)
+      el.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button').forEach(c => { c.disabled = off })
+      // Whole sections get a note beside their title (they have no tooltip of their own).
+      const title = el.classList.contains('section') ? el.querySelector<HTMLElement>('.section-title') : null
+      if (title) {
+        let note = title.querySelector<HTMLElement>('.mode-note')
+        if (!note) { note = document.createElement('span'); note.className = 'mode-note hint'; title.appendChild(note) }
+        note.textContent = off ? `— not used in ${MODE_LABEL[mode] ?? mode} mode` : ''
+      }
+      const tip = el.dataset.tip
+      if (tip !== undefined || el.dataset.tipOrig !== undefined) {
+        const orig = el.dataset.tipOrig ?? tip ?? ''
+        el.dataset.tipOrig = orig
+        el.dataset.tip = off ? `${orig} (Not used in ${MODE_LABEL[mode] ?? mode} tracking mode.)` : orig
+      }
+    })
+  }
+  applyTrackingAvailability(s.TRACKING_SOURCE as string)
+
   // ── Tracking source radio ────────────────────────────────────
   const trackingGroup = document.getElementById('trackingSource')
   if (trackingGroup) {
@@ -508,6 +568,7 @@ async function init(): Promise<void> {
         if (r.checked) {
           window.settingsAPI.setSetting('TRACKING_SOURCE', r.value)
           updateZealStatusVisibility()
+          applyTrackingAvailability(r.value)
         }
       })
     }
@@ -521,7 +582,8 @@ async function init(): Promise<void> {
   const btnOpenZealLog = document.getElementById('btnOpenZealLog') as HTMLButtonElement | null
 
   function isHybridSelected(): boolean {
-    return trackingGroup?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value === 'hybrid'
+    const v = trackingGroup?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value
+    return v === 'hybrid' || v === 'zealfull'
   }
 
   function updateZealStatusVisibility(): void {
@@ -569,6 +631,39 @@ async function init(): Promise<void> {
       }
       setTimeout(() => { btnExportDebug.textContent = original }, 3000)
     })
+  }
+
+  // ── Weave Trace (high-detail recording) ───────────────────────
+  {
+    const btnToggle = document.getElementById('btnWeaveTraceToggle') as HTMLButtonElement | null
+    const btnExport = document.getElementById('btnWeaveTraceExport') as HTMLButtonElement | null
+    const statusEl  = document.getElementById('weaveTraceStatus') as HTMLElement | null
+    const resultEl  = document.getElementById('weaveTraceResult') as HTMLElement | null
+    const render = (st: { active: boolean; count: number }): void => {
+      if (btnToggle) btnToggle.textContent = st.active ? 'Stop Recording' : 'Start Recording'
+      if (statusEl)  statusEl.textContent  = st.active ? `● recording — ${st.count.toLocaleString()} entries`
+                                                       : (st.count > 0 ? `${st.count.toLocaleString()} entries recorded` : '')
+      if (statusEl)  statusEl.style.color  = st.active ? '#e05555' : ''
+    }
+    const refresh = async (): Promise<void> => render(await window.settingsAPI.weaveTraceStatus())
+    btnToggle?.addEventListener('click', async () => {
+      const cur = await window.settingsAPI.weaveTraceStatus()
+      const st = await window.settingsAPI.weaveTraceSet(!cur.active)
+      render(st)
+      if (resultEl) resultEl.textContent = st.active
+        ? 'Recording started. Play, then click Stop Recording and Export Trace.'
+        : 'Recording stopped. Click Export Trace to save it.'
+    })
+    btnExport?.addEventListener('click', async () => {
+      if (resultEl) resultEl.textContent = 'Choose where to save the trace… (a Save dialog should be open)'
+      const res = await window.settingsAPI.weaveTraceExport()
+      if (resultEl) {
+        resultEl.textContent = res.ok ? `Saved ${res.count?.toLocaleString() ?? ''} entries to ${res.path}`
+          : res.error === 'canceled' ? 'Export canceled.' : `Export failed: ${res.error}`
+      }
+    })
+    void refresh()
+    setInterval(() => { void refresh() }, 1000)
   }
 
   // ── Quick Actions — mirror tray one-shot actions ──────────────
@@ -644,6 +739,16 @@ async function init(): Promise<void> {
       r.addEventListener('change', () => {
         if (r.checked) window.settingsAPI.setSetting('OVERLAY_STYLE', r.value)
       })
+    }
+  }
+
+  // ── DW no-roll notification mode ─────────────────────────────
+  const dwModeGroup = document.getElementById('dwNoRollMode')
+  if (dwModeGroup) {
+    const cur = (s.DW_NO_ROLL_MODE as string) ?? 'on'
+    for (const r of dwModeGroup.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+      if (r.value === cur) r.checked = true
+      r.addEventListener('change', () => { if (r.checked) window.settingsAPI.setSetting('DW_NO_ROLL_MODE', r.value) })
     }
   }
 
@@ -907,10 +1012,19 @@ async function init(): Promise<void> {
 
   const dwRollDelayEl = document.getElementById('dwRollFailDelayMs') as HTMLInputElement | null
   if (dwRollDelayEl) {
-    dwRollDelayEl.value = String(s.DW_ROLL_FAIL_DELAY_MS ?? 300)
+    dwRollDelayEl.value = String(s.DW_ROLL_FAIL_DELAY_MS ?? 250)
     dwRollDelayEl.addEventListener('change', () => {
       const v = parseInt(dwRollDelayEl.value, 10)
       if (!isNaN(v) && v >= 0) window.settingsAPI.setSetting('DW_ROLL_FAIL_DELAY_MS', v)
+    })
+  }
+
+  const dwKeyAfterMainhandEl = document.getElementById('dwKeyAfterMainhandMs') as HTMLInputElement | null
+  if (dwKeyAfterMainhandEl) {
+    dwKeyAfterMainhandEl.value = String(s.DW_KEY_AFTER_MAINHAND_MS ?? 1000)
+    dwKeyAfterMainhandEl.addEventListener('change', () => {
+      const v = parseInt(dwKeyAfterMainhandEl.value, 10)
+      if (!isNaN(v) && v >= 0) window.settingsAPI.setSetting('DW_KEY_AFTER_MAINHAND_MS', v)
     })
   }
 
@@ -950,6 +1064,39 @@ async function init(): Promise<void> {
   setupToggle('offhandTimer',       'SHOW_OFFHAND_TIMER',  s.SHOW_OFFHAND_TIMER as boolean)
   setupToggle('inferredDwChecks',   'INFERRED_DW_CHECKS',  s.INFERRED_DW_CHECKS as boolean)
   setupToggle('offhandCrush',       'OFFHAND_CRUSH_ENABLED', s.OFFHAND_CRUSH_ENABLED as boolean)
+  setupToggle('keystrokeGrading',   'KEYSTROKE_GRADING',   s.KEYSTROKE_GRADING  as boolean)
+
+  // ── Weave key monitor (one key; 0 = off) ────────────────────
+  {
+    const display  = document.getElementById('weaveKeyDisplay') as HTMLElement | null
+    const btnLearn = document.getElementById('btnLearnWeaveKey') as HTMLButtonElement | null
+    const btnClear = document.getElementById('btnClearWeaveKey') as HTMLButtonElement | null
+    let learning = false
+    const showKey = (name: string): void => { if (display) display.textContent = name || 'Not set' }
+    const endLearn = (): void => {
+      learning = false
+      btnLearn?.classList.remove('learning')
+      if (btnLearn) btnLearn.textContent = 'Select Key'
+    }
+    showKey((s.WEAVE_KEY_DISPLAY as string) ?? '')
+    btnLearn?.addEventListener('click', () => {
+      if (learning) { window.settingsAPI.cancelWeaveKeyLearn(); endLearn(); return }
+      learning = true
+      btnLearn.classList.add('learning')
+      btnLearn.textContent = 'Press a key… (click to cancel)'
+      window.settingsAPI.startWeaveKeyLearn()
+    })
+    window.settingsAPI.onWeaveKeyLearned((result) => {
+      endLearn()
+      showKey(result ? result.display : 'Key monitor unavailable')
+    })
+    btnClear?.addEventListener('click', () => {
+      if (learning) { window.settingsAPI.cancelWeaveKeyLearn(); endLearn() }
+      window.settingsAPI.setSetting('WEAVE_KEY_CODE', 0)
+      window.settingsAPI.setSetting('WEAVE_KEY_DISPLAY', '')
+      showKey('')
+    })
+  }
 
   const weaveBandolierOffDelayEl = document.getElementById('weaveBandolierOffDelay') as HTMLInputElement | null
   if (weaveBandolierOffDelayEl) {
@@ -1006,6 +1153,13 @@ async function init(): Promise<void> {
 
   // ── Rogue Mode ───────────────────────────────────────────────
   setupToggle('rogueModeEnabled', 'ROGUE_MODE_ENABLED', s.ROGUE_MODE_ENABLED as boolean)
+  {
+    // Rogue-only options stay hidden until Rogue Mode is ticked.
+    const cb = document.getElementById('rogueModeEnabled') as HTMLInputElement | null
+    const apply = (): void => document.querySelectorAll<HTMLElement>('.rogue-opt').forEach(el => { el.style.display = cb?.checked ? '' : 'none' })
+    cb?.addEventListener('change', apply)
+    apply()
+  }
   setupToggle('rogueMaxHitTrackingEnabled', 'ROGUE_MAX_HIT_TRACKING_ENABLED', s.ROGUE_MAX_HIT_TRACKING_ENABLED as boolean)
   setupToggle('rogueEvadeTrackingEnabled', 'ROGUE_EVADE_TRACKING_ENABLED', s.ROGUE_EVADE_TRACKING_ENABLED as boolean)
   const hastenedStealthGroup = document.getElementById('rogueHastenedStealthRank')

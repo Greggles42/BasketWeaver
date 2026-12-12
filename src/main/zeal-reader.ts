@@ -30,21 +30,69 @@
  */
 
 import * as net from 'net'
-import * as fs from 'fs'
 import * as path from 'path'
-import { exec } from 'child_process'
+import { execFile } from 'child_process'
 import { performance } from 'perf_hooks'
 import { EvType, type GameEvent } from '../shared/events'
 import { type ConfigType } from '../shared/config'
 import { type EventCallback, savageryVariant, isWeaveSetName } from './log-reader'
 import { parseHaste, calcInterval, parseAtkRating } from './haste-calc'
 import { debugMonitor } from './debug-monitor'
+import { weaveTrace } from './weave-trace'
 import { appendCappedLog } from './capped-log'
 
 
 // PipeMessageType.LogText = 0, PipeMessageType.PipeCmd = 4 (Zeal's "/pipe <text>" command)
 const PIPE_MSG_LOGTEXT = 0
 const PIPE_MSG_CUSTOM  = 4
+// PipeMessageType.Melee = 11 (Zeal 1.5.2+, enabled in-game with "/pipemelee on"). One message
+// per own melee swing: { source_id, target_id, target, skill_type, damage, result, miss,
+// hand: "primary"|"secondary"|"unknown", hand_src, t, anim }. Only consumed in Zeal Full mode.
+const PIPE_MSG_MELEE   = 11
+
+// Server SkillType ids (Zeal game_structures.h). Only these are ordinary melee weapon swings —
+// they cover every weapon type in this era (2H piercing uses 1H piercing), so any weapon in
+// either hand is detected whatever its type. Everything else (kick, bash, dragon punch, eagle
+// strike, tiger claw, frenzy, taunt, intimidation, archery, throwing, ...) is a special attack:
+// damage counts toward DPS, but it never produces a swing event, so no hit/miss audio, no
+// round, no weave credit. Unlisted skill ids are logged once (see processMelee) so a weapon
+// type that really is a swing can be spotted and added.
+// Swing animations that belong to special attacks, not weapon swings: a kick or round kick
+// can arrive carrying a weapon skill id (notably on a miss), so the animation overrules it.
+const SPECIAL_ANIMS = new Set<number>([
+  1,   // kick
+  11,  // round kick
+])
+const SKILL_BACKSTAB = 8
+const SWING_SKILLS = new Set<number>([
+  0,   // 1H blunt
+  1,   // 1H slashing
+  2,   // 2H blunt
+  3,   // 2H slashing
+  28,  // hand to hand
+  36,  // 1H / 2H piercing
+])
+
+// Riposte proc trigger — the mob-attack line "X tries to hit YOU, but YOU riposte!". The free
+// counter-attack that follows is an ordinary hit packet/line with no riposte marker of its own,
+// so the trigger is the only way to recognise it. Same idea as LogReader.RIPOSTE_PROC_RE.
+const RIPOSTE_PROC_RE = /\bYOU riposte\b/i
+const RIPOSTE_CREDIT_WINDOW_MS = 2000
+
+/** Inner `data` of a PipeMessageType.Melee message (see Zeal named_pipe.cpp write_melee). */
+interface ZealMeleeData {
+  source_id?: number
+  target_id?: number
+  target?: string
+  skill_type?: number
+  damage?: number
+  result?: string            // hit | miss | block | parry | riposte | dodge | invulnerable
+  miss?: boolean             // true for every non-hit result
+  hand?: string              // primary | secondary | unknown
+  hand_src?: string          // animation | weapon | unknown
+  anim?: number | null       // server swing animation matched to this message, if any
+  t?: number                 // Zeal GetTickCount64() when the message was written
+}
 
 // Zeal LogType constants (from ZealPipes.Common.Enums)
 const LOG = {
@@ -109,8 +157,8 @@ function parseDamageShort(text: string): number {
 
 function findEQProcessIds(onError: (message: string) => void): Promise<number[]> {
   return new Promise((resolve) => {
-    exec('tasklist /FI "IMAGENAME eq eqgame.exe" /FO CSV /NH',
-      { encoding: 'utf8', timeout: 3000 },
+    execFile('tasklist', ['/FI', 'IMAGENAME eq eqgame.exe', '/FO', 'CSV', '/NH'],
+      { encoding: 'utf8', timeout: 3000, windowsHide: true },
       (err, stdout) => {
         if (err) { onError(err.message); resolve([]); return }
         const pids: number[] = []
@@ -146,6 +194,25 @@ export class ZealReader {
   private sockets: net.Socket[] = []
   private scanTimer: NodeJS.Timeout | null = null
   private connectedPids = new Set<number>()
+  /** Zeal Full mode: swings, hands, misses and damage come exclusively from the pipe's
+   *  melee messages. The LogText hit/miss/damage lines are ignored (they'd double count). */
+  private readonly full: boolean
+  private lastMeleeMsgTs = 0                 // performance.now() of the last melee message
+  private meleeCheckTimer: NodeJS.Timeout | null = null
+  private meleePipeWarned = false
+  private lastActivityEmit = 0
+  // Banked by a riposte-proc trigger line; consumed by the next own attack hit, which is then
+  // damage-only — a riposte counter-attack must never open a round or move the swing track.
+  private pendingRiposteCredits = 0
+  private pendingRiposteExpiry  = 0
+  // Zeal Full: true once any swing arrived with hand_src "animation". After that, a swing
+  // with no matching animation (hand_src "weapon") is not a real swing — see processMelee().
+  private animationSwingSeen = false
+  private seenSpecialSkills = new Set<number>()
+  // Zeal Full: bumped on every mainhand swing. Weave (offhand) swings carry the round they
+  // follow, so the overlay can tell whether *every* weave swing of a round missed — grouping
+  // comes from the hand tags, not from any timing window.
+  private swingRound = 0
 
   // ── Diagnostic ───────────────────────────────────────────────
   private seenLogTypes = new Set<number>()
@@ -211,7 +278,6 @@ export class ZealReader {
   // distinguish a crush miss from a fist miss. We track the most recent hit timestamps
   // for each weapon slot so we can classify misses by timing.
   private lastCrushHitTs = 0  // last YouHitOther crush hit (ms)
-  private lastFistHitTs  = 0  // last YouHitOther punch/strike hit (ms)
   private lastRiposteTs  = 0  // last riposte-classified event (ms, __DEV__ debug only)
   private currentBandolierSetName = ''  // see LogReader's field of the same name
 
@@ -222,7 +288,6 @@ export class ZealReader {
   private lastAtkEmitTs = 0
 
   // ── Weapon track state ────────────────────────────────────
-  private weaponTrackActive = false
   private weaponTrack2H     = ''
   private weaponTrackOH     = ''
 
@@ -249,7 +314,9 @@ export class ZealReader {
   private evadeSuccessRe:  RegExp[]
   private evadeFailRe:     RegExp[]
 
-  constructor(cfg: ConfigType, onEvent: EventCallback, onCharacterDetected?: (name: string) => void, logDir?: string) {
+  constructor(cfg: ConfigType, onEvent: EventCallback, onCharacterDetected?: (name: string) => void, logDir?: string,
+              opts: { full?: boolean } = {}) {
+    this.full    = opts.full ?? false
     this.cfg     = cfg
     this.onEvent = onEvent
     this.onCharacterDetected = onCharacterDetected
@@ -290,8 +357,7 @@ export class ZealReader {
   /** Start scanning for EQ processes. Returns a cleanup/stop function. */
   start(): () => void {
     this.stopped = false
-    this.scan()
-    this.scanTimer = setInterval(() => this.scan(), 2000)
+    this.scan()   // each scan schedules the next (see scheduleNextScan)
     return () => this.stop()
   }
 
@@ -330,8 +396,21 @@ export class ZealReader {
     })
   }
 
-  private scan(): void {
+  // While a pipe is connected nothing needs discovering, so scan rarely; while searching, scan every 2s.
+  // (tasklist is a child process — running it every 2s forever was a steady source of main-thread hitches.)
+  private scanInFlight = false
+  private static readonly SCAN_IDLE_MS = 2000
+  private static readonly SCAN_CONNECTED_MS = 10000
+
+  private scheduleNextScan(delayMs: number): void {
     if (this.stopped) return
+    if (this.scanTimer) clearTimeout(this.scanTimer)
+    this.scanTimer = setTimeout(() => this.scan(), delayMs)
+  }
+
+  private scan(): void {
+    if (this.stopped || this.scanInFlight) return
+    this.scanInFlight = true
     findEQProcessIds((message) => {
       this.scanError = message
       this.logError(`[ZealReader] tasklist scan failed: ${message}`)
@@ -350,6 +429,9 @@ export class ZealReader {
           this.connectToPipe(pid)
         }
       }
+    }).finally(() => {
+      this.scanInFlight = false
+      this.scheduleNextScan(this.connectedPids.size > 0 ? ZealReader.SCAN_CONNECTED_MS : ZealReader.SCAN_IDLE_MS)
     })
   }
 
@@ -418,7 +500,28 @@ export class ZealReader {
       this.connectedPids.delete(pid)
       const idx = this.sockets.indexOf(socket)
       if (idx !== -1) this.sockets.splice(idx, 1)
+      this.scheduleNextScan(1000)   // EQ closed or relogged — look for the new process soon
     })
+  }
+
+  /** Weave Trace: raw pipe capture. Melee (type 11) and combat-text LogText are kept verbatim,
+   *  including Zeal's own `t` tick; other LogText types (chat, loot, …) are recorded as type only —
+   *  their text is private and irrelevant to swing detection. */
+  private traceRawPipe(json: string, outer: { type: number; character?: string; data?: unknown }): void {
+    const COMBAT_LOG_TYPES = new Set<number>([
+      LOG.YouHitOther, LOG.OtherHitsYou, LOG.YouMissOther, LOG.OtherMissesYou,
+      LOG.HitForNonMelee, LOG.SpecialAbilities, LOG.MeleeCrits, LOG.TooFarAwayMelee,
+    ])
+    let keepText = outer.type === PIPE_MSG_MELEE || outer.type === PIPE_MSG_CUSTOM
+    let logType: number | undefined
+    if (outer.type === PIPE_MSG_LOGTEXT) {
+      const inner = parseInnerData(outer.data) as { type?: number } | null
+      logType = inner?.type
+      keepText = logType !== undefined && COMBAT_LOG_TYPES.has(logType)
+    }
+    weaveTrace.record('pipe', 'raw', keepText
+      ? { outerType: outer.type, json: json.length > 2000 ? json.slice(0, 2000) : json }
+      : { outerType: outer.type, logType, textOmitted: true })
   }
 
   private parsePipeMessage(json: string): void {
@@ -427,7 +530,23 @@ export class ZealReader {
       this.logError(`[ZealReader] Outer JSON parse failed: ${(err as Error).message} — raw: ${json.slice(0, 200)}`)
       return
     }
-    if ((outer.type !== PIPE_MSG_LOGTEXT && outer.type !== PIPE_MSG_CUSTOM) || !outer.data) return
+    const isMelee = outer.type === PIPE_MSG_MELEE
+    if (weaveTrace.active) this.traceRawPipe(json, outer)
+    if (isMelee && !this.full) return   // hybrid/log modes get swings from LogText + the log file
+    if ((outer.type !== PIPE_MSG_LOGTEXT && outer.type !== PIPE_MSG_CUSTOM && !isMelee) || !outer.data) return
+
+    if (isMelee) {
+      // Own-swing messages come from the client that is actually fighting, so in Zeal Full they
+      // also carry a character SWITCH (relog / swapping characters), not just the first detection.
+      this.detectCharacter(outer.character, true)
+      this.emitActivity()
+      if (!this.seenLogTypes.has(-3)) {
+        this.seenLogTypes.add(-3)
+        this.log(`[ZealReader] NEW type=melee(11) data=${JSON.stringify(outer.data).slice(0, 300)}`)
+      }
+      this.processMelee(parseInnerData(outer.data) as ZealMeleeData | null)
+      return
+    }
 
     const inner = parseInnerData(outer.data)
     if (!inner || !inner.text) {
@@ -435,17 +554,8 @@ export class ZealReader {
       return
     }
 
-    if (!this.characterName && outer.character) {
-      this.characterName = outer.character
-      const nameEsc = this.characterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      this.critRe = new RegExp(`^${nameEsc}\\b.*?\\((\\d+)\\)`, 'i')
-      this.log(`[ZealReader] Character: "${this.characterName}"`)
-      // Populate leaderboard character name if not already set by user
-      if (!this.cfg.LEADERBOARD_CHARACTER_NAME) {
-        this.cfg.LEADERBOARD_CHARACTER_NAME = this.characterName
-      }
-      this.onCharacterDetected?.(this.characterName)
-    }
+    this.detectCharacter(outer.character, inner.type === LOG.YouHitOther || inner.type === LOG.YouMissOther)
+    this.emitActivity()
 
     const text = inner.text
 
@@ -470,16 +580,192 @@ export class ZealReader {
     this.processZealMessage(logType, text)
   }
 
+  /** `allowSwitch`: this message is proof of who is fighting (an own-swing message). Only honoured in
+   *  Zeal Full, where no log file names the character — chat/other traffic from a background client
+   *  must never flip the active character. */
+  private detectCharacter(name?: string, allowSwitch = false): void {
+    if (!name) return
+    if (this.characterName) {
+      if (!(allowSwitch && this.full) || name === this.characterName) return
+    }
+    const prev = this.characterName
+    this.characterName = name
+    const nameEsc = this.characterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    this.critRe = new RegExp(`^${nameEsc}\\b.*?\\((\\d+)\\)`, 'i')
+    this.log(`[ZealReader] Character: "${this.characterName}"${prev ? ` (was "${prev}")` : ''}`)
+    // Populate leaderboard character name if not already set by user
+    if (!this.cfg.LEADERBOARD_CHARACTER_NAME) {
+      this.cfg.LEADERBOARD_CHARACTER_NAME = this.characterName
+    }
+    this.onCharacterDetected?.(this.characterName)
+  }
+
+  /** Zeal Full has no log file, so the pipe itself is the "is EQ alive" signal: emit the
+   *  same throttled LOG_ACTIVITY heartbeat the log reader does, so the overlay's
+   *  "Log not updating" check stays quiet while the pipe is delivering data. */
+  private emitActivity(): void {
+    if (!this.full) return
+    const now = performance.now()
+    if (now - this.lastActivityEmit < 5000) return
+    this.lastActivityEmit = now
+    this.onEvent({ type: EvType.LOG_ACTIVITY, ts: now })
+  }
+
+  /** Consumes one banked riposte credit. Returns true if the attack hit now being
+   *  processed is the free riposte counter-attack. */
+  private consumeRiposteCredit(now: number): boolean {
+    if (this.pendingRiposteCredits <= 0) return false
+    if (now >= this.pendingRiposteExpiry) { this.pendingRiposteCredits = 0; return false }
+    this.pendingRiposteCredits--
+    return true
+  }
+
+  /** Zeal Full: a melee hit line arrived over LogText. If no melee message follows, the
+   *  player hasn't enabled "/pipemelee on" — nothing would work, so say so (once). */
+  private armMeleePipeCheck(): void {
+    if (this.meleePipeWarned || this.meleeCheckTimer) return
+    const armedAt = performance.now()
+    this.meleeCheckTimer = setTimeout(() => {
+      this.meleeCheckTimer = null
+      // Melee messages arrive just BEFORE their matching LogText line, so `>= armedAt` is rarely true;
+      // the pipe is only really off if no melee message has been seen at all this session (a Weave Trace
+      // showed this banner firing mid-fight after a killing blow that had no melee message of its own).
+      if (this.stopped || this.meleePipeWarned || this.lastMeleeMsgTs >= armedAt || this.lastMeleeMsgTs > 0) return
+      this.meleePipeWarned = true
+      const message = 'Zeal Full: no melee data on the pipe. Type /pipemelee on in-game (needs Zeal 1.5.2+).'
+      this.logError(`[ZealReader] ${message}`)
+      this.emit({ type: EvType.WARNING_BANNER, ts: performance.now(),
+        data: { message, code: 'zeal-melee-pipe-off', level: 'warning' } })
+    }, 1500)
+  }
+
+  /** Zeal Full: classify one own-melee pipe message. The server's animation packet gives the
+   *  hand directly, so no timing heuristics are needed to tell mainhand from offhand — or
+   *  to tell a mainhand miss from an offhand miss. */
+  private processMelee(m: ZealMeleeData | null): void {
+    if (!m) {
+      this.logError('[ZealReader] Melee message data parse failed')
+      return
+    }
+    const now = performance.now()
+    this.lastSwingDataWallTs = Date.now()
+    this.lastMeleeMsgTs = now
+    // Full capture of every melee message (zeal-reader.log, size-capped) so a misclassified
+    // special attack can be diagnosed from real data: the "-> EVENT" line that follows each
+    // [melee] line shows what the message became.
+    this.log(`[melee] t=${m.t ?? '?'} skill=${m.skill_type} hand=${m.hand} src=${m.hand_src} anim=${m.anim ?? 'none'} ` +
+      `result=${m.result} dmg=${m.damage} target="${m.target ?? ''}"`)
+
+    const hit    = !m.miss
+    const damage = hit ? Math.max(0, Math.trunc(m.damage ?? 0)) : 0
+    const skill  = m.skill_type ?? -1
+    const hand   = m.hand ?? 'unknown'
+    const target = m.target || this.currentTarget
+
+    this.ensureCombat(now)
+    if (m.target) this.currentTarget = m.target
+    this.lastAttackTs = now
+
+    // ── Backstab ──
+    if (skill === SKILL_BACKSTAB) {
+      if (this.cfg.ROGUE_MODE_ENABLED) {
+        this.emit({ type: EvType.BACKSTAB_ATTACK, ts: now, data: { damage, hit, target } })
+      } else if (damage > 0) {
+        this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
+      }
+      return
+    }
+
+    // A weapon swing proper: a swing skill that isn't carrying a special-attack animation.
+    // An offhand swing animation is a weave swing whatever the damage packet's skill id says: some weapons
+    // report an id outside SWING_SKILLS (observed: 4 on ~13% of real offhand swings, with hit/miss/dodge/riposte
+    // results), and dropping those as "special attacks" made real weaves look like a failed dual-wield roll.
+    const offhandAnimSwing = hand === 'secondary' && m.hand_src === 'animation' && m.anim === 6
+    const isSwing = (SWING_SKILLS.has(skill) || offhandAnimSwing) && !(m.anim != null && SPECIAL_ANIMS.has(m.anim))
+
+    // ── Not-a-real-swing filter: ripostes and special attacks. Damage counts, but no swing
+    // event is emitted, so nothing moves the swing track and no hit/miss audio plays. ──
+    // The damage packet carries no marker for either, so two independent signals are used:
+    //  1. a banked "but YOU riposte" trigger credit (hits only), and
+    //  2. no matching swing animation. A real swing is always preceded by the server's
+    //     animation packet (hand_src "animation"); a riposte or a special such as bash,
+    //     flying kick, tiger claw or eagle strike is not — and that goes for their misses
+    //     too. Only trusted once an animation-sourced swing has been seen, so a setup where
+    //     animations never match degrades to "every swing counts" rather than "none do".
+    if (m.hand_src === 'animation') this.animationSwingSeen = true
+    if (isSwing) {
+      const byCredit = hit && damage > 0 && this.consumeRiposteCredit(now)
+      const byNoAnim = m.hand_src === 'weapon' && this.animationSwingSeen
+      if (byCredit || byNoAnim) {
+        debugMonitor.logClassify('riposte', `melee skill=${skill} hand=${hand} hand_src=${m.hand_src} hit=${hit} damage=${damage} -> not a swing: riposte/special (${byCredit ? 'credit' : 'no animation'})`,
+          { skill, hand, hand_src: m.hand_src, hit, damage, byCredit, byNoAnim })
+        if (damage > 0) this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
+        return
+      }
+    }
+
+    // ── Weapon swing with a known hand ──
+    if (isSwing && (hand === 'primary' || hand === 'secondary')) {
+      if (this.cfg.ROGUE_MODE_ENABLED) {
+        // Rogue Mode has no weave/swing-timer state; swings are plain DPS.
+        if (damage > 0) this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
+        return
+      }
+      // The offhand weapon is always the weave swing. While the weave bandolier set is
+      // loaded its mainhand is the weave weapon, so that swing counts as the weave too.
+      const isWeave = hand === 'secondary' || this.cfg.WEAVE_BANDOLIER_ACTIVE
+      const line = `${hit ? 'hit' : (m.result ?? 'miss')} ${target} (${hand}${hit ? ` for ${damage}` : ''})`
+      debugMonitor.logClassify('mainhand', `melee ${line} skill=${skill} -> ${isWeave ? 'FIST_ATTACK' : 'MAINHAND_CRUSH'}`,
+        { skill, hand, hand_src: m.hand_src, hit, damage, result: m.result, weaveBandolier: this.cfg.WEAVE_BANDOLIER_ACTIVE })
+      if (isWeave) {
+        this.emit({ type: EvType.FIST_ATTACK, ts: now, data: { damage, hit, line, round: this.swingRound, tick: m.t, hand } })
+      } else {
+        this.lastCrushHitTs = now
+        this.swingRound++
+        this.emit({ type: EvType.MAINHAND_CRUSH, ts: now, data: { damage, hit, line, target, round: this.swingRound, tick: m.t, hand } })
+      }
+      return
+    }
+
+    // ── Everything else (kicks, bash, ripostes, swings with no known hand): damage only ──
+    // A skill id that isn't a known weapon swing or a known special: say so once per id.
+    if (!SWING_SKILLS.has(skill) && skill !== SKILL_BACKSTAB && !this.seenSpecialSkills.has(skill)) {
+      this.seenSpecialSkills.add(skill)
+      debugMonitor.logAnomaly('warn', 'zeal-melee-skill',
+        `Melee skill ${skill} treated as a special attack (damage only, no swing event)`, { skill, hand, damage })
+    }
+    debugMonitor.logClassify('mainhand', `melee skill=${skill} hand=${hand} hit=${hit} damage=${damage} -> MISC_DAMAGE`,
+      { skill, hand, hand_src: m.hand_src, hit, damage, result: m.result })
+    if (damage > 0) this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
+  }
+
   /** Dispatch on Zeal LogType. Combat events use abbreviated text; calibration
    *  and OOR events fall through to text-pattern matching. */
   private processZealMessage(logType: number, text: string): void {
     const now = performance.now()
 
+    // Riposte proc trigger. Never from the player's own swing lines (265/267); for mob-attack
+    // lines (266/268) any mention of a riposte counts, in case Zeal abbreviates the text.
+    if (logType !== LOG.YouHitOther && logType !== LOG.YouMissOther) {
+      const mobLine = logType === LOG.OtherHitsYou || logType === LOG.OtherMissesYou
+      if (RIPOSTE_PROC_RE.test(text) || (mobLine && /riposte/i.test(text))) {
+        this.pendingRiposteCredits++
+        this.pendingRiposteExpiry = now + RIPOSTE_CREDIT_WINDOW_MS
+        debugMonitor.logClassify('riposte', `proc trigger type=${logType} text="${text}" -> credit banked`, { logType, text })
+      }
+    }
+
     // Track receipt of the player's own swing events (hit or miss) — this is
     // the signal the Settings UI uses to confirm swing data is actually
     // flowing over the pipe, not just that a pipe connection exists.
-    if (logType === LOG.YouHitOther || logType === LOG.YouMissOther) {
+    if (!this.full && (logType === LOG.YouHitOther || logType === LOG.YouMissOther)) {
       this.lastSwingDataWallTs = Date.now()
+    }
+
+    // Zeal Full: own hits/misses/damage are taken from the melee pipe messages only.
+    if (this.full) {
+      if (logType === LOG.YouHitOther) { this.armMeleePipeCheck(); return }
+      if (logType === LOG.YouMissOther) return
     }
 
     switch (logType) {
@@ -514,6 +800,14 @@ export class ZealReader {
         this.ensureCombat(now)
         this.currentTarget = target
         this.lastAttackTs  = now
+
+        // Riposte counter-attack (credit banked by the "but YOU riposte" trigger): damage
+        // only — it must not open a round, reset the swing timer, or count as a weave swing.
+        if (damage > 0 && this.consumeRiposteCredit(now)) {
+          debugMonitor.logClassify('riposte', `YouHitOther text="${text}" -> riposte counter-attack (credit)`, { text, damage })
+          this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
+          return
+        }
 
         // "hit" is the generic verb elemental illusions (fire/water/air) substitute
         // for H2H skill text. When the mainhand is itself H2H (punch build), an
@@ -552,11 +846,9 @@ export class ZealReader {
           }
         } else if (isFist) {
           if (this.cfg.ROGUE_MODE_ENABLED) {
-            this.lastFistHitTs = now
             if (damage > 0) this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage } })
             return
           }
-          this.lastFistHitTs = now
           this.emit({ type: EvType.FIST_ATTACK, ts: now,
             data: { damage, hit: true, line: text } })
         } else if (verb === 'flying kick' || verb === 'kick') {
@@ -565,7 +857,6 @@ export class ZealReader {
           if (this.cfg.ROGUE_MODE_ENABLED) return
           // Non-mainhand non-punch attack while weave bandolier is active →
           // offhand DW swing with a non-punch weapon type (e.g. slash/pierce offhand)
-          this.lastFistHitTs = now
           this.emit({ type: EvType.FIST_ATTACK, ts: now,
             data: { damage, hit: true, line: text } })
         } else {
@@ -581,6 +872,12 @@ export class ZealReader {
       // When no damage is found (e.g. discipline activation text), fall through
       // to text-pattern matching so buff patterns can fire.
       case LOG.SpecialAbilities: {
+        if (this.full) {
+          // Backstabs, ripostes and finishing blows are damage packets too, already
+          // delivered as melee messages. Only damage-free text (disc activations) is left.
+          if (parseDamageShort(text) === 0) this.processTextPatterns(text, now)
+          return
+        }
         if (this.cfg.ROGUE_MODE_ENABLED) {
           const bs = ZEAL_BACKSTAB_RE.exec(text)
           if (bs) {
@@ -936,7 +1233,6 @@ export class ZealReader {
     const offhandDelay = this.lookupWeaponDelay(this.weaponTrackOH)
     this.emit({ type: EvType.WEAPON_TRACK, ts: now,
       data: { mainhand: this.weaponTrack2H, offhand: this.weaponTrackOH, offhandDelay } })
-    this.weaponTrackActive = false
     this.weaponTrack2H = ''
     this.weaponTrackOH = ''
   }
@@ -980,6 +1276,10 @@ export class ZealReader {
       debugMonitor.logClassify('bandolier-weave', `Weave attempt (hit=${ev.data?.hit}) while bandolier set was "${this.currentBandolierSetName}"`,
         { setName: this.currentBandolierSetName, hit: ev.data?.hit })
     }
+    if (this.full && (ev.type === EvType.MAINHAND_CRUSH || ev.type === EvType.FIST_ATTACK ||
+                      ev.type === EvType.MISC_DAMAGE || ev.type === EvType.BACKSTAB_ATTACK)) {
+      this.log(`[melee]   -> ${ev.type} hit=${ev.data?.hit ?? '-'} dmg=${ev.data?.damage ?? 0} round=${ev.data?.round ?? '-'}`)
+    }
     this.onEvent(ev)
   }
 
@@ -998,7 +1298,7 @@ export class ZealReader {
 
   stop(): void {
     this.stopped = true
-    if (this.scanTimer) { clearInterval(this.scanTimer); this.scanTimer = null }
+    if (this.scanTimer) { clearTimeout(this.scanTimer); this.scanTimer = null }
     for (const s of this.sockets) { try { s.destroy() } catch {} }
     this.sockets = []
     this.connectedPids.clear()
@@ -1009,7 +1309,6 @@ export class ZealReader {
     this.currentTarget       = ''
     this.lastAttackTs        = 0
     this.lastCrushHitTs      = 0
-    this.lastFistHitTs       = 0
     this.cfg.WEAVE_BANDOLIER_ACTIVE = false
     this.cfg.ROGUE_BACKSTAB_SET_ACTIVE = false
     if (this.weaveBandolierOffTimer !== null) {
@@ -1020,9 +1319,17 @@ export class ZealReader {
     this.lastHasteEmitTs = 0
     this.lastAtkRating   = 0
     this.lastAtkEmitTs   = 0
-    this.weaponTrackActive = false
     this.weaponTrack2H   = ''
     this.weaponTrackOH   = ''
     this.lastSwingDataWallTs = 0
+    this.lastMeleeMsgTs = 0
+    this.lastActivityEmit = 0
+    this.meleePipeWarned = false
+    this.pendingRiposteCredits = 0
+    this.pendingRiposteExpiry = 0
+    this.animationSwingSeen = false
+    this.seenSpecialSkills.clear()
+    this.swingRound = 0
+    if (this.meleeCheckTimer) { clearTimeout(this.meleeCheckTimer); this.meleeCheckTimer = null }
   }
 }

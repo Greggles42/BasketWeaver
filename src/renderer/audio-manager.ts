@@ -8,6 +8,8 @@
  */
 
 import type { ConfigType } from '../shared/config'
+import type { GameEvent } from '../shared/events'
+import { trace } from './weave-trace'
 
 export class AudioManager {
   private ctx: AudioContext | null = null
@@ -58,7 +60,7 @@ export class AudioManager {
   private makeBuffer(samples: Float32Array): AudioBuffer {
     const ctx = this.getCtx()
     const buf = ctx.createBuffer(1, samples.length, this.cfg.SAMPLE_RATE)
-    buf.copyToChannel(samples, 0)
+    buf.getChannelData(0).set(samples)
     return buf
   }
 
@@ -91,56 +93,12 @@ export class AudioManager {
 
   // ── Sound constructors ────────────────────────────────────────
 
-  private makeTick(): AudioBuffer {
-    const sr  = this.cfg.SAMPLE_RATE
-    const dur = 0.06
-    const vol = this.cfg.TICK_VOLUME
-    const n   = Math.floor(dur * sr)
-    const out = new Float32Array(n)
-    const twoPiF = 2 * Math.PI * 880 / sr
-    for (let i = 0; i < n; i++) {
-      out[i] = Math.sin(twoPiF * i) * Math.exp(-i / sr * 80) * vol
-    }
-    return this.makeBuffer(out)
-  }
-
-  private makePerfect(): AudioBuffer {
-    const vol = this.cfg.FX_VOLUME
-    const c5  = this.sine(523.25, 0.20, vol * 0.6)
-    const e5  = this.sine(659.25, 0.20, vol * 0.5)
-    const out = this.add(c5, e5)
-    this.applyEnvelope(out, 0.003, 0.10)
-    return this.makeBuffer(out)
-  }
-
-  private makeGood(): AudioBuffer {
-    const out = this.sine(440.0, 0.14, this.cfg.FX_VOLUME)
-    this.applyEnvelope(out, 0.005, 0.08)
-    return this.makeBuffer(out)
-  }
-
-  private makeMiss(): AudioBuffer {
-    const sr  = this.cfg.SAMPLE_RATE
-    const dur = 0.14
-    const vol = this.cfg.FX_VOLUME
-    const n   = Math.floor(dur * sr)
-    const out = new Float32Array(n)
-    // Seeded pseudo-random noise (LCG to match deterministic Python behavior)
-    let seed = 42
-    for (let i = 0; i < n; i++) {
-      seed = (1664525 * seed + 1013904223) & 0x7fffffff
-      out[i] = ((seed / 0x3fffffff) - 1.0) * vol * 0.5
-    }
-    // Simple IIR low-pass
-    for (let i = 1; i < n; i++) out[i] = 0.08 * out[i] + 0.92 * out[i - 1]
-    this.applyEnvelope(out, 0.003, 0.07)
-    return this.makeBuffer(out)
-  }
-
   private makeDwOk(): AudioBuffer {
-    // Two-note ascending chirp (E5 → G5): bright and positive, distinct from 'good' (single A4)
+    // Two-note ascending chirp (E5 → G5): distinct from 'good' (single A4) and from the punch's
+    // low thud. Deliberately quiet (~40% of the old level, well under the punch) — it only
+    // confirms "weave registered, but the game's dual-wield check didn't roll".
     const sr  = this.cfg.SAMPLE_RATE
-    const vol = this.cfg.FX_VOLUME
+    const vol = this.cfg.FX_VOLUME * 0.4
     const noteLen = Math.floor(0.07 * sr)
     const gap     = Math.floor(0.04 * sr)  // offset between notes
     const total   = noteLen + gap
@@ -152,7 +110,7 @@ export class AudioManager {
       out[i]       += Math.sin(e5 * i) * vol * 0.7 * env
       out[i + gap] += Math.sin(g5 * i) * vol * 0.7 * env
     }
-    this.applyEnvelope(out, 0.003, 0.04)
+    this.applyEnvelope(out, 0.008, 0.05)   // slower attack = soft "tink", not a click
     return this.makeBuffer(out)
   }
 
@@ -258,7 +216,6 @@ export class AudioManager {
   }
 
   private makeError(): AudioBuffer {
-    const sr  = this.cfg.SAMPLE_RATE
     const vol = this.cfg.FX_VOLUME * 0.50
     // Two dissonant tones played simultaneously — harsh "wrong" sound
     const low  = this.sine(220.0, 0.18, vol * 0.7)
@@ -348,7 +305,6 @@ export class AudioManager {
   }
 
   private makeCombatEnd(): AudioBuffer {
-    const sr  = this.cfg.SAMPLE_RATE
     const vol = this.cfg.FX_VOLUME
     const notes: Array<[number, number]> = [[392.0, 0.12], [329.63, 0.12], [261.63, 0.22]]
     const chunks: Float32Array[] = []
@@ -371,10 +327,6 @@ export class AudioManager {
   private getBuffer(name: string): AudioBuffer {
     if (!this.buffers.has(name)) {
       switch (name) {
-        case 'tick':         this.buffers.set(name, this.makeTick());        break
-        case 'perfect':      this.buffers.set(name, this.makePerfect());     break
-        case 'good':         this.buffers.set(name, this.makeGood());        break
-        case 'miss':         this.buffers.set(name, this.makeMiss());        break
         case 'combat_start': this.buffers.set(name, this.makeCombatStart()); break
         case 'crush':        this.buffers.set(name, this.makeCrush());       break
         case 'punch':        this.buffers.set(name, this.makePunch());       break
@@ -395,8 +347,7 @@ export class AudioManager {
 
   /** Pre-generate all sound buffers so the first call has no latency. */
   preload(): void {
-    for (const name of ['tick', 'perfect', 'good', 'miss',
-                        'combat_start', 'crush', 'punch', 'whiff', 'combat_end', 'out_of_range', 'error', 'dw_ok', 'fanfare', 'enrage']) {
+    for (const name of ['combat_start', 'crush', 'punch', 'whiff', 'combat_end', 'out_of_range', 'error', 'dw_ok', 'fanfare', 'enrage']) {
       try { this.getBuffer(name) } catch {}
     }
   }
@@ -405,14 +356,75 @@ export class AudioManager {
     this.tempMuted = muted
   }
 
+  // Swing-feedback cues (weave hit / weave miss / mainhand hit). Two of these within
+  // RAPID_CUE_MS of each other is worth a debug line: it means several swings or
+  // misclassified specials are each triggering feedback instead of one per round.
+  private static readonly CUE_SOUNDS = new Set(['whiff', 'punch', 'crush'])
+  private static readonly RAPID_CUE_MS = 1000
+  private lastCueName = ''
+  private lastCueTs = 0
+  private lastCueTrigger = ''
+  // The game event currently being handled by the overlay (null outside handleGameEvent), and
+  // the most recent one — so a cue can say what caused it. Sounds fired from timers (e.g. the
+  // delayed whiff) run outside any event and are reported as "deferred" plus the last event.
+  private currentTrigger: string | null = null
+  private lastEventTrigger = ''
+
+  /** Called by the overlay around each handleGameEvent(); pass null when the handler returns. */
+  setTrigger(ev: GameEvent | null): void {
+    if (!ev) { this.currentTrigger = null; return }
+    const d = ev.data ?? {}
+    const parts: string[] = [ev.type]
+    if (d.hit !== undefined)    parts.push(`hit=${d.hit}`)
+    if (d.damage !== undefined) parts.push(`dmg=${d.damage}`)
+    if (d.round !== undefined)  parts.push(`round=${d.round}`)
+    if (d.line !== undefined)   parts.push(`line="${String(d.line).slice(0, 80)}"`)
+    this.currentTrigger = parts.join(' ')
+    this.lastEventTrigger = this.currentTrigger
+  }
+
+  private cueTrigger(): string {
+    return this.currentTrigger
+      ?? (this.lastEventTrigger ? `deferred/timer (last event: ${this.lastEventTrigger})` : 'no game event (timer/keystroke)')
+  }
+
+  private noteRapidCue(name: string): void {
+    if (!AudioManager.CUE_SOUNDS.has(name)) return
+    const now = performance.now()
+    const gap = now - this.lastCueTs
+    const trigger = this.cueTrigger()
+    if (this.lastCueTs > 0 && gap < AudioManager.RAPID_CUE_MS) {
+      window.debugAPI.logEvent({
+        kind: 'classify', level: 'debug', category: 'audio-rapid',
+        message: `${name} played ${Math.round(gap)}ms after ${this.lastCueName} — ` +
+          `${name} triggered by [${trigger}]; ${this.lastCueName} was triggered by [${this.lastCueTrigger}]`,
+        data: { sound: name, previous: this.lastCueName, gapMs: Math.round(gap), trigger, previousTrigger: this.lastCueTrigger },
+      })
+    }
+    this.lastCueName = name
+    this.lastCueTs = now
+    this.lastCueTrigger = trigger
+  }
+
+  private static readonly TRACED_SOUNDS = new Set(['whiff', 'punch', 'crush', 'dw_ok', 'error'])
+
   play(name: string, when?: number): void {
-    if (!this.enabled || this.tempMuted) return
+    const traced = AudioManager.TRACED_SOUNDS.has(name)
+    if (!this.enabled || this.tempMuted) {
+      if (traced) trace('audio', { name, played: false, reason: !this.enabled ? 'audio disabled' : 'temp-muted (rapid attack)' })
+      return
+    }
     if (this.cfg.AUDIO_DEBOUNCE_MS > 0 && AudioManager.DEBOUNCED_SOUNDS.has(name)) {
       const last = this.lastPlayTime.get(name) ?? 0
       const now  = performance.now()
-      if (now - last < this.cfg.AUDIO_DEBOUNCE_MS) return
+      if (now - last < this.cfg.AUDIO_DEBOUNCE_MS) {
+        if (traced) trace('audio', { name, played: false, reason: `debounced (${Math.round(now - last)}ms since last ${name})` })
+        return
+      }
       this.lastPlayTime.set(name, now)
     }
+    if (traced) trace('audio', { name, played: true })
+    this.noteRapidCue(name)
     try {
       const ctx  = this.getCtx()
       const src  = ctx.createBufferSource()
@@ -527,26 +539,6 @@ export class AudioManager {
     } catch (e) {
       console.warn(`[Audio] playFileSound(${name}) failed:`, e)
       this.reportAudioFailure(`playFileSound(${name}) failed`, e)
-    }
-  }
-
-  /**
-   * Schedule the tick sound at the given performance.now() target time.
-   * Uses AudioContext.currentTime arithmetic for precision — no busy-wait needed.
-   */
-  scheduleTick(targetMs: number): void {
-    if (!this.enabled || this.tempMuted) return
-    try {
-      const ctx = this.getCtx()
-      // Convert from performance.now() domain to AudioContext.currentTime domain.
-      // audioCtx.currentTime moves at the same rate as wall clock (seconds).
-      const nowMs      = performance.now()
-      const delayMs    = targetMs - nowMs
-      const audioWhen  = ctx.currentTime + Math.max(0, delayMs / 1000)
-      this.play('tick', audioWhen)
-    } catch (e) {
-      console.warn('[Audio] scheduleTick failed:', e)
-      this.reportAudioFailure('scheduleTick failed', e)
     }
   }
 

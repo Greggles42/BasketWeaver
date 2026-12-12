@@ -220,25 +220,6 @@ export class LeaderboardManager {
     return [...this.records].sort((a, b) => b.timestamp - a.timestamp)
   }
 
-  getByMob(mobName: string): EncounterRecord[] {
-    return this.records
-      .filter(r => r.mobName.toLowerCase() === mobName.toLowerCase())
-      .sort((a, b) => b.totalDps - a.totalDps)
-  }
-
-  personalBest(mobName: string, characterName: string): EncounterRecord | null {
-    const matches = this.records.filter(
-      r => r.mobName.toLowerCase() === mobName.toLowerCase() &&
-           r.characterName.toLowerCase() === characterName.toLowerCase()
-    )
-    if (matches.length === 0) return null
-    return matches.reduce((best, r) => r.totalDps > best.totalDps ? r : best)
-  }
-
-  getMobNames(): string[] {
-    return [...new Set(this.records.map(r => r.mobName))].sort()
-  }
-
   /** Record a successful upload so the background retry loop leaves it alone. */
   markUploaded(id: string): void {
     const r = this.records.find(r => r.id === id)

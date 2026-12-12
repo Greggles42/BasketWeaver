@@ -69,25 +69,16 @@ export class RhythmEngine {
   private notesAnchored = false
   private lastKnownInterval = 0.0
 
-  lastRoundFistDamages: number[] = []
   private roundFistDamages: number[] = []
 
   private roundMainhandDamage = 0
   /** Set in closeRound() to the total mainhand damage dealt that round; cleared by overlay. */
   public roundEndDamage: number | null = null
 
-  score = 0
-  combo = 0
-  maxCombo = 0
-  hitCount = 0
-  clippedCount = 0
-  missCount = 0
-
   fistAttemptCount = 0
   fistAttackCount = 0
   totalFistDamage = 0
   totalMeleeDamage = 0   // mainhand + fist combined
-  mainhandClips = 0
 
   // ── Leaderboard tracking ──────────────────────────────────────
   totalOutOfRangeMs = 0
@@ -131,10 +122,6 @@ export class RhythmEngine {
   /** Set in closeRound() when the calibrated interval shifts >50ms; cleared by caller. */
   public calibrationEvent: { interval: number } | null = null
 
-  /** Set in closeRound() when keystroke grading detected a weave-key press in the window
-   *  but no fist attack arrived in the log (dual-wield roll failed). Cleared by caller. */
-  public dwRollFailed = false
-
   constructor(cfg: ConfigType) {
     this.cfg = cfg
   }
@@ -163,7 +150,7 @@ export class RhythmEngine {
     // lastRoundCloseTime stays 0 (set by resetScore) so the first closeRound()
     // produces no measurement — combatStart is not a swing boundary.
     this.nextSwingTime      = ts + s(interval)
-    this.nextNoteTime       = ts + s(interval) + s(halfWindow)
+    this.nextNoteTime       = ts + s(interval) + s(halfWindow) + s(this.cfg.TARGET_OFFSET)
     this.notesAnchored      = true
     this.swingTimerValid    = true
   }
@@ -189,12 +176,11 @@ export class RhythmEngine {
     this.lastRoundCloseTime  = 0
     this.roundHadKeystroke   = false
     this.roundHadFistAttempt = false
-    this.dwRollFailed        = false
     const interval   = this.cfg.PUNCH_INTERVAL   // keep calibrated value
     const halfWindow = this.computeWindowWidth(interval) / 2
     this.cfg.GOOD_WINDOW     = halfWindow
     this.nextSwingTime   = ts + s(interval)
-    this.nextNoteTime    = ts + s(interval) + s(halfWindow)
+    this.nextNoteTime    = ts + s(interval) + s(halfWindow) + s(this.cfg.TARGET_OFFSET)
     this.notesAnchored   = true
     this.swingTimerValid = true
     this.roundOpen       = false
@@ -215,8 +201,6 @@ export class RhythmEngine {
     for (const note of this.notes) {
       if (note.state === 'active') {
         note.state = 'missed'
-        this.missCount++
-        this.combo = 0
       }
     }
     return this.makeGrade()
@@ -259,14 +243,10 @@ export class RhythmEngine {
     if (!this.inCombat) return false
 
     if (this.isClip(ts)) {
-      this.mainhandClips++
       for (let i = this.notes.length - 1; i >= 0; i--) {
         const note = this.notes[i]
         if (note.state === 'hit') {
           note.state = 'clipped'
-          this.hitCount--
-          this.clippedCount++
-          this.combo = 0
           break
         }
       }
@@ -416,13 +396,7 @@ export class RhythmEngine {
     this.roundHadKeystroke = true
     best.state   = 'hit'
     best.hitTime = ts
-    this.hitCount++
-    this.combo++
-    this.maxCombo = Math.max(this.maxCombo, this.combo)
-    const multiplier = 1 + Math.floor(this.combo / this.cfg.COMBO_STEP)
-    const pts = this.cfg.HIT_PTS * multiplier
-    this.score += pts
-    return ['HIT', pts]
+    return ['HIT', 0]
   }
 
   get predictedInterval(): number {
@@ -451,16 +425,18 @@ export class RhythmEngine {
 
   /** Returns true if ts falls within any note's scoring window.
    *  Includes recently auto-missed notes so a punch that arrives a frame after
-   *  the window closes still registers as in-window for positive-audio feedback. */
+   *  the window closes still registers as in-window for positive-audio feedback.
+   *  Also includes notes already scored 'hit' by the weave keypress (keystroke grading): the
+   *  swing event arrives after the key, and must still count as in-window. */
   isInWeaveWindow(ts: number): boolean {
     return this.notes.some(n =>
-      (n.state === 'active' || n.state === 'missed') &&
+      (n.state === 'active' || n.state === 'missed' || n.state === 'hit') &&
       Math.abs(ts - n.targetTime) <= s(this.cfg.GOOD_WINDOW))
   }
 
   /**
    * Record a weave key press for log-grading mode without touching note state or scoring.
-   * Sets roundHadKeystroke so dwRollFailed fires at round close if no fist attack follows.
+   * Sets roundHadKeystroke so the attempt is counted at round close.
    * Returns true if the keystroke landed in the window (and was newly recorded).
    */
   noteKeystrokeInWindow(ts: number): boolean {
@@ -485,11 +461,9 @@ export class RhythmEngine {
 
   /**
    * Call every frame. Closes open rounds, pre-generates notes, auto-misses expired notes.
-   * Returns newly generated notes (caller may schedule audio ticks).
    */
-  update(now: number): Note[] {
-    const newNotes: Note[] = []
-    if (!this.inCombat) return newNotes
+  update(now: number): void {
+    if (!this.inCombat) return
 
     // Detect interval change — discard stale pre-generated notes
     const currentInterval = this.cfg.PUNCH_INTERVAL
@@ -513,7 +487,6 @@ export class RhythmEngine {
           swingTime: this.nextNoteTime - s(this.cfg.GOOD_WINDOW),
           state: 'active', hitTime: null }
         this.notes.push(note)
-        newNotes.push(note)
         this.nextNoteTime += interval
       }
     }
@@ -522,16 +495,14 @@ export class RhythmEngine {
     for (const note of this.notes) {
       if (note.state === 'active' && now > note.targetTime + s(this.cfg.GOOD_WINDOW)) {
         note.state = 'missed'
-        this.missCount++
-        this.combo = 0
       }
     }
 
     // Purge old notes
     const cutoff = s(this.cfg.GOOD_WINDOW + 2.0)
-    this.notes = this.notes.filter(n => now - n.targetTime < cutoff)
-
-    return newNotes
+    if (this.notes.some(n => now - n.targetTime >= cutoff)) {   // no allocation unless something expired
+      this.notes = this.notes.filter(n => now - n.targetTime < cutoff)
+    }
   }
 
   makeGrade(): GradeResult {
@@ -654,7 +625,8 @@ export class RhythmEngine {
     const halfWindow  = windowWidth / 2.0
     this.cfg.GOOD_WINDOW = halfWindow
 
-    const noteTarget = roundEnd + s(halfWindow)
+    // TARGET_OFFSET (Settings → Timing) shifts where the scoring window sits, to absorb server-side delay.
+    const noteTarget = roundEnd + s(halfWindow) + s(this.cfg.TARGET_OFFSET)
     const note: Note = { noteId: this.nextId++, targetTime: noteTarget,
       swingTime: roundEnd, state: 'active', hitTime: null }
     this.notes.push(note)
@@ -673,9 +645,7 @@ export class RhythmEngine {
     this.roundCount++
     if (this.roundHadFistAttempt) this.roundsWithWeave++
     if (this.roundHadKeystroke)   this.keystrokeRoundsWithWeave++
-    if (this.roundHadKeystroke && !this.roundHadFistAttempt) this.dwRollFailed = true
 
-    this.lastRoundFistDamages = [...this.roundFistDamages]
     const fistTotal = this.roundFistDamages.reduce((s, d) => s + d, 0)
     this.roundFistDamages = []
     this.roundEndDamage = this.roundMainhandDamage + fistTotal
@@ -722,17 +692,15 @@ export class RhythmEngine {
   }
 
   private resetScore(): void {
-    this.score = 0; this.combo = 0; this.maxCombo = 0
-    this.hitCount = 0; this.clippedCount = 0; this.missCount = 0
-    this.fistAttemptCount = 0; this.fistAttackCount = 0; this.totalFistDamage = 0; this.totalMeleeDamage = 0; this.mainhandClips = 0
+    this.fistAttemptCount = 0; this.fistAttackCount = 0; this.totalFistDamage = 0; this.totalMeleeDamage = 0
     this.reactionTimeSum = 0; this.reactionTimeCount = 0; this.lastMainhandTs = 0; this.roundReactionCounted = false
     this.roundCount = 0; this.roundsWithWeave = 0; this.keystrokeRoundsWithWeave = 0
-    this.roundHadFistAttempt = false; this.roundHadKeystroke = false; this.dwRollFailed = false
+    this.roundHadFistAttempt = false; this.roundHadKeystroke = false
     this.notes = []; this.nextId = 0
     this.roundOpen = false; this.notesAnchored = false
     this.lastRoundCloseTime = 0.0; this.nextSwingTime = 0.0
     this.swingTimerValid = false
-    this.lastRoundFistDamages = []; this.roundFistDamages = []
+    this.roundFistDamages = []
     this.roundMainhandDamage = 0; this.roundEndDamage = null
     this.lastKnownInterval = this.cfg.PUNCH_INTERVAL   // keep calibrated value
     // measuredIntervals intentionally preserved — if haste hasn't changed between

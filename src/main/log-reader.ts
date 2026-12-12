@@ -98,7 +98,6 @@ export class LogReader {
   private lastAtkEmitTs   = 0
 
   // ── Weapon track state ────────────────────────────────────
-  private weaponTrackActive = false
   private weaponTrack2H     = ''
   private weaponTrackOH     = ''
 
@@ -396,9 +395,14 @@ export class LogReader {
   private evadeFailRe:     RegExp[]
   private critHitRe:    RegExp[]
   private missOnly:        boolean
-  private weaponTrackOnly: boolean
   private noBandolier:     boolean
   private damageOnly:      boolean
+  /** Hybrid runs two LogReaders on one file. Global (non-swing) events — zone, enrage, debuffs, weapon track,
+   *  activity — must come from only one of them or every one fires twice. */
+  private noGlobal:        boolean
+  /** Zeal Full: the pipe owns swings/damage/crits/activity; this reader only supplies what the pipe can't —
+   *  debuff/enrage/zone lines and Technique of Master Wu rounds. Implies damageOnly parsing, with damage dropped. */
+  private noDamage:        boolean
 
   // Note: crush/slash/pierce mainhand swings keep their weapon-skill verb even
   // under elemental illusions (confirmed from live logs) — only the character's
@@ -416,14 +420,16 @@ export class LogReader {
                      '^You try to hit\\b',    '^You attempt to hit\\b'] },
   }
 
-  constructor(path: string, cfg: ConfigType, onEvent: EventCallback, opts: { missOnly?: boolean; weaponTrackOnly?: boolean; noBandolier?: boolean; damageOnly?: boolean } = {}) {
+  constructor(path: string, cfg: ConfigType, onEvent: EventCallback, opts: { missOnly?: boolean; noBandolier?: boolean; damageOnly?: boolean; noGlobal?: boolean; noDamage?: boolean } = {}) {
     this.path            = path
     this.cfg             = cfg
     this.onEvent         = onEvent
     this.missOnly        = opts.missOnly        ?? false
-    this.weaponTrackOnly = opts.weaponTrackOnly ?? false
     this.noBandolier     = opts.noBandolier     ?? false
     this.damageOnly      = opts.damageOnly      ?? false
+    this.noGlobal        = opts.noGlobal        ?? false
+    this.noDamage        = opts.noDamage        ?? false
+    if (this.noDamage) this.damageOnly = true
 
     const compile = (patterns: string[]) =>
       patterns.map(p => new RegExp(p, 'i'))
@@ -475,7 +481,10 @@ export class LogReader {
   }
 
   /** Recompile hit/miss regexes after the mainhand attack type changes (e.g. weapon swap). */
+  private attackType = ''
   updateAttackType(attackType: string): void {
+    if (attackType === this.attackType) return   // nothing to recompile
+    this.attackType = attackType
     const vp = LogReader.verbPatterns[attackType] ?? LogReader.verbPatterns.crush
     const compile = (patterns: string[]) => patterns.map(p => new RegExp(p, 'i'))
     this.crushHitRe  = compile(vp.hit)
@@ -570,6 +579,36 @@ export class LogReader {
     this.wuTimer = setTimeout(() => this.flushWuRound(), Math.min(LogReader.WU_ROUND_WINDOW_MS, remaining))
   }
 
+  // Technique of Master Wu bonus attacks (eagle strike / tiger claw, printed with the generic
+  // "strike"/"claw" verbs) land in the same instant as the kick-family attack that triggers them.
+  // "strike" is also a normal fist verb, so without this they were classified as weave swings:
+  // their hits as FIST_ATTACK and their misses as weave whiffs. A strike/claw attempt this soon
+  // after a kick-family attempt (hit or miss) is a Wu extra — damage counts, it is never a swing.
+  private static readonly WU_EXTRA_WINDOW_MS = 150
+  private static readonly WU_EXTRA_MAX_MS    = 400
+  private wuAnchorTs   = 0
+  private wuExtraUntil = 0
+
+  /** Classifies a monk special line and says whether it is a Wu bonus attack. Must be called
+   *  for every line in every mode so the kick-family anchor is never missed. */
+  private checkWuExtra(content: string, now: number): { monk: ReturnType<LogReader['classifyMonkSpecial']>; extra: boolean } {
+    const monk = this.classifyMonkSpecial(content)
+    if (!monk) return { monk, extra: false }
+    if (LogReader.WU_ANCHOR_SKILLS.has(monk.skill)) {
+      this.wuAnchorTs   = now
+      this.wuExtraUntil = now + LogReader.WU_EXTRA_WINDOW_MS
+      return { monk, extra: false }
+    }
+    if (now < this.wuExtraUntil) {
+      // Chain: each extra keeps the window open for the next, up to the cap.
+      this.wuExtraUntil = Math.min(now + LogReader.WU_EXTRA_WINDOW_MS, this.wuAnchorTs + LogReader.WU_EXTRA_MAX_MS)
+      debugMonitor.logClassify('wu-extra', `line="${content}" -> Wu bonus attack (${monk.skill}), not a swing`,
+        { content, skill: monk.skill, hit: monk.hit, damage: monk.damage })
+      return { monk, extra: true }
+    }
+    return { monk, extra: false }
+  }
+
   /** Emits WU_PROC only when at least two monk special attacks in the round
    *  actually landed — a kick followed only by a whiff (its own or an extra
    *  attempt's) isn't shown as a proc, even though the whiff still counts
@@ -628,56 +667,56 @@ export class LogReader {
     if (!line) return
     const content = stripPrefix(line)
     const now = performance.now()
-    if (now - this.lastActivityEmit > 5000) {
+    if (now - this.lastActivityEmit > 5000 && !this.noDamage) {
       this.lastActivityEmit = now
-      this.onEvent({ type: EvType.LOG_ACTIVITY, ts: now })
+      if (!this.noGlobal) this.onEvent({ type: EvType.LOG_ACTIVITY, ts: now })
     }
 
     // ── Zone transitions — tracked in every mode so ambiguous same-name
     // raid bosses can be disambiguated by zone at upload time. ──
     const zoneMatch = LogReader.ZONE_ENTER_RE.exec(content)
     if (zoneMatch) {
-      this.emit({ type: EvType.ZONE_CHANGED, ts: now, data: { zone: zoneMatch[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.ZONE_CHANGED, ts: now, data: { zone: zoneMatch[1].trim() } })
       return
     }
 
     // ── Mob enrage state — tracked in every mode, same as zone changes ──
     const enrageStart = LogReader.ENRAGE_START_RE.exec(content)
     if (enrageStart) {
-      this.emit({ type: EvType.MOB_ENRAGED, ts: now, data: { mobName: enrageStart[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_ENRAGED, ts: now, data: { mobName: enrageStart[1].trim() } })
       return
     }
     const enrageEnd = LogReader.ENRAGE_END_RE.exec(content)
     if (enrageEnd) {
-      this.emit({ type: EvType.MOB_UNENRAGED, ts: now, data: { mobName: enrageEnd[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_UNENRAGED, ts: now, data: { mobName: enrageEnd[1].trim() } })
       return
     }
 
     // ── Root/immobilize landed-on-target — tracked in every mode, same as enrage ──
     const rootMatch = LogReader.ROOT_RE.exec(content)
     if (rootMatch) {
-      this.emit({ type: EvType.MOB_ROOTED, ts: now, data: { mobName: rootMatch[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_ROOTED, ts: now, data: { mobName: rootMatch[1].trim() } })
       return
     }
 
     // ── Tash line landed-on-target — tracked in every mode, same as root ──
     const tashMatch = LogReader.TASH_RE.exec(content)
     if (tashMatch) {
-      this.emit({ type: EvType.MOB_TASHED, ts: now, data: { mobName: tashMatch[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_TASHED, ts: now, data: { mobName: tashMatch[1].trim() } })
       return
     }
 
     // ── Slow effect landed-on-target — tracked in every mode, same as root ──
     const slowMatch = LogReader.SLOW_RE.exec(content)
     if (slowMatch) {
-      this.emit({ type: EvType.MOB_SLOWED, ts: now, data: { mobName: slowMatch[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_SLOWED, ts: now, data: { mobName: slowMatch[1].trim() } })
       return
     }
 
     // ── Snare effect landed-on-target — tracked in every mode, same as slow ──
     const snareMatch = LogReader.SNARE_RE.exec(content)
     if (snareMatch) {
-      this.emit({ type: EvType.MOB_SNARED, ts: now, data: { mobName: snareMatch[1].trim() } })
+      if (!this.noGlobal) this.emit({ type: EvType.MOB_SNARED, ts: now, data: { mobName: snareMatch[1].trim() } })
       return
     }
 
@@ -686,16 +725,15 @@ export class LogReader {
     const m2h = /\bBW2H\s+(.+)/i.exec(content)
     if (m2h) {
       this.weaponTrack2H = m2h[1].trim().replace(/['"]\s*$/, '')
-      this.emitWeaponTrack(now)
+      if (!this.noGlobal) this.emitWeaponTrack(now)
       return
     }
     const moh = /\bBWOH\s+(.+)/i.exec(content)
     if (moh) {
       this.weaponTrackOH = moh[1].trim().replace(/['"]\s*$/, '')
-      this.emitWeaponTrack(now)
+      if (!this.noGlobal) this.emitWeaponTrack(now)
       return
     }
-    if (this.weaponTrackOnly) return
 
     // ── Riposte proc trigger — tracked in every mode, same as zone/enrage/root ──
     // The resulting counter-attack line is handled per-mode via consumeRiposteCredit()
@@ -710,8 +748,13 @@ export class LogReader {
     if (this.damageOnly) {
       // Wu round probe — checked first since generic "strike"/"claw" verbs would
       // otherwise be consumed by the fist-hit branch below before ever being seen.
-      const monkDO = this.classifyMonkSpecial(content)
+      const { monk: monkDO, extra: wuExtraDO } = this.checkWuExtra(content, now)
       if (monkDO) this.trackWuRound(monkDO, now)
+      if (wuExtraDO) {
+        // Wu bonus attack: counts toward damage, but as misc — never as fist/weave damage.
+        if (monkDO && monkDO.hit && monkDO.damage > 0) this.emit({ type: EvType.LOG_DAMAGE, ts: now, data: { damage: monkDO.damage, source: 'misc' } })
+        return
+      }
 
       // Riposte counter-attack — counts toward damage but must not touch swing-timer state.
       if (this.consumeRiposteCredit(content)) {
@@ -789,6 +832,10 @@ export class LogReader {
 
     // ── missOnly mode: emit crush/fist misses and buff changes, ignore everything else ──
     if (this.missOnly) {
+      // Wu bonus attacks (eagle strike / tiger claw) are never swings — drop their misses
+      // before the generic fist-miss check turns them into weave whiffs.
+      if (this.checkWuExtra(content, now).extra) return
+
       // Ripostes must never affect the swing timer — drop them before the miss checks
       // so a riposte miss with a slash/pierce weapon doesn't look like a mainhand miss.
       if (this.riposteRe.some(r => r.test(content)) || /\briposte/i.test(content)) {
@@ -971,8 +1018,13 @@ export class LogReader {
     // Checked ahead of the mainhand/fist block below since generic "strike"/
     // "claw" verbs would otherwise be consumed by the fist-hit branch before
     // ever being seen here.
-    const monk = this.classifyMonkSpecial(content)
+    const { monk, extra: wuExtra } = this.checkWuExtra(content, now)
     if (monk) this.trackWuRound(monk, now)
+    if (wuExtra) {
+      this.ensureCombat(now)
+      if (monk && monk.hit && monk.damage > 0) this.emit({ type: EvType.MISC_DAMAGE, ts: now, data: { damage: monk.damage } })
+      return
+    }
 
     // ── Riposte counter-attack — counts toward DPS but must never touch swing-timer
     // state. Consumes a credit banked by the "but YOU riposte!" trigger line above. ──
@@ -1358,6 +1410,7 @@ export class LogReader {
   }
 
   private emit(ev: GameEvent): void {
+    if (this.noDamage && (ev.type === EvType.LOG_DAMAGE || ev.type === EvType.CRIT_HIT)) return
     if (ev.type === EvType.BANDOLIER_CHANGED) {
       const { setName, isWeaveSet, isBackstabSet } = ev.data as { setName: string; isWeaveSet: boolean; isBackstabSet: boolean }
       this.currentBandolierSetName = setName
@@ -1374,7 +1427,6 @@ export class LogReader {
     const offhandDelay = this.lookupWeaponDelay(this.weaponTrackOH)
     this.emit({ type: EvType.WEAPON_TRACK, ts: now,
       data: { mainhand: this.weaponTrack2H, offhand: this.weaponTrackOH, offhandDelay } })
-    this.weaponTrackActive = false
     this.weaponTrack2H = ''
     this.weaponTrackOH = ''
   }
