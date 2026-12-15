@@ -1071,6 +1071,7 @@ async function init(): Promise<void> {
   setupToggle('inferredDwChecks',   'INFERRED_DW_CHECKS',  s.INFERRED_DW_CHECKS as boolean)
   setupToggle('offhandCrush',       'OFFHAND_CRUSH_ENABLED', s.OFFHAND_CRUSH_ENABLED as boolean)
   setupToggle('keystrokeGrading',   'KEYSTROKE_GRADING',   s.KEYSTROKE_GRADING  as boolean)
+  setupToggle('tankDeathMonitor',   'TANK_DEATH_MONITOR',  s.TANK_DEATH_MONITOR as boolean)
 
   // ── Weave key monitor (one key; 0 = off) ────────────────────
   {

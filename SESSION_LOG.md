@@ -8,6 +8,12 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-14 (Tank Death Monitoring) — uncommitted
+
+- New `TANK_DEATH_MONITOR` toggle (default on, Tracking tab "Tank Death"). `src/main/tank-monitor.ts` is a pure state machine: raid-chat chain lines (`X tells the raid, 'D&D 333 CH - Name - 100%'`, `CHAIN_RE` in log-reader) establish a tank after 10 s on one name; 3 consecutive casts on another name swap it; 30 s gap resets the candidate, 5 min idle forgets the tank. `has been slain by` for the tank emits `EvType.TANK_DIED` (global check in `processLine`, no early return, skipped when `noGlobal`).
+- Overlay: red "⚠ TANK DOWN: name" banner + synth `tank_down` two-tone alarm (`overlay-core` case, `audio-manager.makeTankDown`).
+- Tests: `tests/tank-monitor.test.ts` (state machine + LogReader). Typecheck clean apart from the known `mob-ac.ts` residual. Not run in-app; thresholds (10 s / 3 casts / 30 s / 5 min) are constants in tank-monitor.ts.
+
 ## 2026-12-12 (jump list icons) — uncommitted
 
 - Jump List tasks used `process.execPath` as icon (electron.exe in dev -> default Electron icon). Added `src/icon/basketweaver.ico` (PNG-embedded 16–256, built from the PNGs), shipped as `resources/icon.ico` via extraResources; `updateUserTasks` uses it in both modes. Needs a restart (and for a packaged build, a rebuild) to see; Windows may cache the jump list icons.

@@ -16,6 +16,7 @@ import { EvType, type GameEvent } from '../shared/events'
 import { type ConfigType } from '../shared/config'
 import { parseHaste, calcInterval, parseAtkRating } from './haste-calc'
 import { debugMonitor } from './debug-monitor'
+import { TankMonitor } from './tank-monitor'
 
 const PREFIX_RE = /^\[.+?\]\s*/
 const DAMAGE_RE = /for\s+(\d+)\s+point/i
@@ -160,6 +161,13 @@ export class LogReader {
   // rearming the timer forever and swallow the start of the *next* potential
   // proc into this round.
   private static readonly WU_ROUND_MAX_MS = 150
+
+  // Raid-chat complete-heal chain: "Jill tells the raid,  'D&D 555 CH - Crunchzilla - 100%'".
+  // The repeated digit (111, 222, ...) is the chain position; group 2 is the tank's name.
+  private static readonly CHAIN_RE = /^\S+ tells the raid,\s+'D&D\s+(\d)\1\1\s+CH\s*-\s*(.+?)\s*-\s*\d+%/i
+  // "X has been slain by Y!" — any combatant, checked against the established tank.
+  private static readonly SLAIN_RE = /^(.+?) has been slain by (.+?)!?\s*$/i
+  private tankMonitor = new TankMonitor()
 
   // Matches the EQ system message printed on every zone transition.
   private static readonly ZONE_ENTER_RE = /^You have entered ([^.]+)\.$/i
@@ -670,6 +678,21 @@ export class LogReader {
     if (now - this.lastActivityEmit > 5000 && !this.noDamage) {
       this.lastActivityEmit = now
       if (!this.noGlobal) this.onEvent({ type: EvType.LOG_ACTIVITY, ts: now })
+    }
+
+    // ── Tank Death Monitoring — heal-chain tank detection + death. Does not
+    // return: the line must still reach the other parsers (e.g. kill tracking). ──
+    if (!this.noGlobal && this.cfg.TANK_DEATH_MONITOR) {
+      const chain = LogReader.CHAIN_RE.exec(content)
+      if (chain) {
+        this.tankMonitor.onChainCast(chain[2], now)
+      } else {
+        const slain = LogReader.SLAIN_RE.exec(content)
+        if (slain) {
+          const tankName = this.tankMonitor.onSlain(slain[1], now)
+          if (tankName) this.emit({ type: EvType.TANK_DIED, ts: now, data: { tankName, killer: slain[2].trim() } })
+        }
+      }
     }
 
     // ── Zone transitions — tracked in every mode so ambiguous same-name

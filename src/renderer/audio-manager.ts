@@ -304,6 +304,23 @@ export class AudioManager {
     return this.makeBuffer(out)
   }
 
+  /** Urgent two-tone alarm (3 cycles) for Tank Death Monitoring. */
+  private makeTankDown(): AudioBuffer {
+    const vol = this.cfg.FX_VOLUME
+    const notes: Array<[number, number]> = []
+    for (let i = 0; i < 3; i++) notes.push([1046.5, 0.14], [698.46, 0.14])
+    const chunks = notes.map(([freq, dur]) => {
+      const chunk = this.sine(freq, dur, vol * 0.9)
+      this.applyEnvelope(chunk, 0.004, 0.03)
+      return chunk
+    })
+    const totalLen = chunks.reduce((s, c) => s + c.length, 0)
+    const out = new Float32Array(totalLen)
+    let offset = 0
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length }
+    return this.makeBuffer(out)
+  }
+
   private makeCombatEnd(): AudioBuffer {
     const vol = this.cfg.FX_VOLUME
     const notes: Array<[number, number]> = [[392.0, 0.12], [329.63, 0.12], [261.63, 0.22]]
@@ -337,6 +354,7 @@ export class AudioManager {
         case 'dw_ok':        this.buffers.set(name, this.makeDwOk());      break
         case 'fanfare':      this.buffers.set(name, this.makeFanfare());   break
         case 'enrage':       this.buffers.set(name, this.makeEnrage());    break
+        case 'tank_down':    this.buffers.set(name, this.makeTankDown());  break
         default: throw new Error(`Unknown sound: ${name}`)
       }
     }
@@ -347,7 +365,7 @@ export class AudioManager {
 
   /** Pre-generate all sound buffers so the first call has no latency. */
   preload(): void {
-    for (const name of ['combat_start', 'crush', 'punch', 'whiff', 'combat_end', 'out_of_range', 'error', 'dw_ok', 'fanfare', 'enrage']) {
+    for (const name of ['combat_start', 'crush', 'punch', 'whiff', 'combat_end', 'out_of_range', 'error', 'dw_ok', 'fanfare', 'enrage', 'tank_down']) {
       try { this.getBuffer(name) } catch {}
     }
   }

@@ -132,6 +132,11 @@ export const Config = {
   // proc failures counting as missed weaves.
   KEYSTROKE_GRADING: false,
 
+  // ── Tank Death Monitoring ────────────────────────────────────
+  // Identifies the tank from the raid's complete-heal chain and warns when
+  // that tank is slain (threat may flip to a DPS).
+  TANK_DEATH_MONITOR: true,
+
   // ── Weave key monitor ────────────────────────────────────────
   // Windows Virtual Key code of the key the player uses to initiate a weave
   // (0 = disabled). Matched against uiohook keydown events so the press is

@@ -214,6 +214,7 @@ export abstract class OverlayCore {
   protected currentTarget = ''
   protected lastEnrageAlertMob = ''
   protected lastEnrageAlertTs  = 0
+  protected lastTankDeathTs  = 0
   protected lastRootAlertMob = ''
   protected lastRootAlertTs  = 0
   protected lastTashAlertMob = ''
@@ -969,6 +970,16 @@ export abstract class OverlayCore {
           if (this.cfg.ENRAGE_ALERT_MODE === 'voice') this.audio.playFileSoundDebounced('enraged', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS, true)
           else if (this.cfg.ENRAGE_ALERT_MODE === 'beep') this.audio.playForceDebounced('enrage', this.cfg.DEBUFF_AUDIO_DEBOUNCE_MS)
         }
+        break
+      }
+      case EvType.TANK_DIED: {
+        if (!this.cfg.TANK_DEATH_MONITOR) break
+        // Hybrid mode can emit the same line twice — suppress an immediate repeat.
+        if (now() - this.lastTankDeathTs < 1000) break
+        this.lastTankDeathTs = now()
+        const tankName = (ev.data?.tankName as string) ?? 'Tank'
+        this.banners.push(new Banner(`⚠ TANK DOWN: ${tankName}`, '#ff3030', 6000, undefined, true))
+        this.audio.playForce('tank_down')
         break
       }
       case EvType.MOB_ROOTED: {

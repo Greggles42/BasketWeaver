@@ -33,7 +33,8 @@ export enum EvType {
   MOB_TASHED         = 'MOB_TASHED',         // data: { mobName: string } — "X glances nervously about." (Tash line)
   MOB_SLOWED         = 'MOB_SLOWED',         // data: { mobName: string } — target landed a slow-effect emote
   MOB_SNARED         = 'MOB_SNARED',         // data: { mobName: string } — target landed a snare-effect emote
-  EVADE_USED         = 'EVADE_USED',         // data: { kind: 'hide'|'evade', success: boolean } — Rogue Hide or in-combat Evade triggered (success or fail), reuse timer starts either way
+  TANK_DIED          = 'TANK_DIED',          // data: { tankName: string, killer: string } — the chain-healed tank was slain
+  EVADE_USED         ='EVADE_USED',         // data: { kind: 'hide'|'evade', success: boolean } — Rogue Hide or in-combat Evade triggered (success or fail), reuse timer starts either way
   DISC_TIMER         = 'DISC_TIMER',         // data: { remainingSec: number } — from the /disc command ("You can use a new discipline in X minutes Y seconds." / "You are ready to use a new discipline now." => 0); the message never names a discipline
   LOG_ACTIVITY       = 'LOG_ACTIVITY',      // no data — heartbeat (throttled) emitted when any non-empty log line is read, so the overlay's "Log not updating" check isn't fooled by quiet non-combat periods
   WARNING_BANNER     = 'WARNING_BANNER',    // data: { message: string, code?: string, level?: 'warning'|'info' } — generic user-facing banner; `code` lets main/index.ts react to specific ones (e.g. 'memory-detection-disabled') without string-matching the message; `level` picks banner color (default 'warning')

@@ -1,6 +1,6 @@
 {
   "name": "basketweaver",
-  "version": "3.0.0-beta.1",
+  "version": "3.0.0-beta.2",
   "description": "EverQuest fistweaving timing overlay",
   "author": "Basketweaver",
   "main": "out/main/index.js",

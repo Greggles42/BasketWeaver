@@ -598,6 +598,15 @@
       </div>
     </div>
 
+    <!-- ── Tank Death Monitoring ────────────────────────── -->
+    <div class="section">
+      <div class="section-title">Tank Death</div>
+
+      <div class="row" data-tip="Watches raid chat for a complete-heal chain (lines like 'D&amp;D 333 CH - Name - 100%'). A name healed by the chain for 10+ seconds is treated as the tank; if 3 chain casts in a row switch to a new name, that name becomes the tank. When the tank is slain you get a banner and a warning sound, since threat may flip to a DPS and you may need a defensive discipline or Feign Death.">
+        <label><input type="checkbox" id="tankDeathMonitor" /> Tank Death Monitoring</label>
+      </div>
+    </div>
+
     <!-- ── Leaderboard ──────────────────────────────────── -->
     <div class="section">
       <div class="section-title">Leaderboard</div>
@@ -748,6 +757,26 @@
       </div>
     </div>
 
+    <div class="section">
+      <div class="section-title">Sound Thresholds</div>
+
+      <div class="row" data-tip="Single-hit damage threshold that triggers the epic crit sound. Hits at or above this value play the sound.">
+        <label for="critThreshold">Crit Damage <span class="hint">(epic.wav)</span></label>
+        <input type="number" id="critThreshold" min="0" max="9999" step="1" />
+      </div>
+
+      <div class="row" data-tip="Total damage in a single round that triggers the huge round sound.">
+        <label for="hugeRoundThreshold">Huge Round <span class="hint">(oh snap)</span></label>
+        <input type="number" id="hugeRoundThreshold" min="0" max="9999" step="1" />
+      </div>
+
+      <div class="row" data-tip="Minimum milliseconds between the same sound playing again. Set to 0 to disable debouncing.">
+        <label for="audioDebounceMs">Sound Debounce <span class="hint">(ms, 0=off)</span></label>
+        <input type="number" id="audioDebounceMs" min="0" max="500" step="10" style="width:80px" />
+      </div>
+
+    </div>
+
     <!-- ── Technique of Master Wu ─────────────────────── -->
     <div class="section">
       <div class="section-title">Technique of Master Wu</div>
@@ -822,26 +851,6 @@
       <div class="row" data-modes="hybrid,zealfull" data-tip="Milliseconds to wait after a bandolier swap before resuming weave key detection. Prevents false triggers during the swap animation.">
         <label for="weaveBandolierOffDelay">Weave Off Delay <span class="hint">(ms)</span></label>
         <input type="number" id="weaveBandolierOffDelay" min="0" max="2000" step="50" style="width:80px" />
-      </div>
-
-    </div>
-
-    <div class="section">
-      <div class="section-title">Sound Thresholds</div>
-
-      <div class="row" data-tip="Single-hit damage threshold that triggers the epic crit sound. Hits at or above this value play the sound.">
-        <label for="critThreshold">Crit Damage <span class="hint">(epic.wav)</span></label>
-        <input type="number" id="critThreshold" min="0" max="9999" step="1" />
-      </div>
-
-      <div class="row" data-tip="Total damage in a single round that triggers the huge round sound.">
-        <label for="hugeRoundThreshold">Huge Round <span class="hint">(oh snap)</span></label>
-        <input type="number" id="hugeRoundThreshold" min="0" max="9999" step="1" />
-      </div>
-
-      <div class="row" data-tip="Minimum milliseconds between the same sound playing again. Set to 0 to disable debouncing.">
-        <label for="audioDebounceMs">Sound Debounce <span class="hint">(ms, 0=off)</span></label>
-        <input type="number" id="audioDebounceMs" min="0" max="500" step="10" style="width:80px" />
       </div>
 
     </div>
