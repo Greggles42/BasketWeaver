@@ -18,7 +18,7 @@ export enum EvType {
   MOUSE_CLICK     = 'MOUSE_CLICK',      // data: { x, y }
   MISC_DAMAGE     = 'MISC_DAMAGE',      // data: { damage } — flying kick, item procs, etc.
   WEAVE_SIGNAL    = 'WEAVE_SIGNAL',     // data: { offhandDelay: number } — Zeal /pipe "weave X" macro
-  BUFF_CHANGED    = 'BUFF_CHANGED',     // data: { buff: 'avatar'|'savagery'|'innerflame'|'whirlwind'|'stonestance', active: boolean, variant?: 'savagery'|'ferocity' }
+  BUFF_CHANGED    = 'BUFF_CHANGED',     // data: { buff: 'avatar'|'savagery'|'innerflame'|'whirlwind'|'stonestance'|'evasive'|'defensive', active: boolean, variant?: 'savagery'|'ferocity' }
   CRIT_HIT        = 'CRIT_HIT',        // data: { damage: number }
   STATS_UPDATE    = 'STATS_UPDATE',    // data: { atkRating?: number, hastePct?: number }
   WEAPON_TRACK       = 'WEAPON_TRACK',       // data: { mainhand: string, offhand: string }
@@ -34,7 +34,10 @@ export enum EvType {
   MOB_SLOWED         = 'MOB_SLOWED',         // data: { mobName: string } — target landed a slow-effect emote
   MOB_SNARED         = 'MOB_SNARED',         // data: { mobName: string } — target landed a snare-effect emote
   TANK_DIED          = 'TANK_DIED',          // data: { tankName: string, killer: string } — the chain-healed tank was slain
-  EVADE_USED         ='EVADE_USED',         // data: { kind: 'hide'|'evade', success: boolean } — Rogue Hide or in-combat Evade triggered (success or fail), reuse timer starts either way
+  INCOMING_ATTACK    = 'INCOMING_ATTACK',    // data: { attacker, verb, result: 'hit'|'miss'|'dodge'|'parry'|'block'|'riposte'|'absorb'|'invulnerable', damage } — NPC melee aimed at you (Tanking Mode only)
+  INCOMING_BURST     = 'INCOMING_BURST',     // data: { attacker, kind: 'flurry'|'rampage'|'riposte', victim? } — the attacks that follow aren't part of its normal round (Tanking Mode only)
+  MEND_USED          = 'MEND_USED',          // data: {} — Monk Mend used (success, critical, worsen or fail all start the reuse timer)
+  EVADE_USED         ='EVADE_USED',        // data: { kind: 'hide'|'evade', success: boolean } — Rogue Hide or in-combat Evade triggered (success or fail), reuse timer starts either way
   DISC_TIMER         = 'DISC_TIMER',         // data: { remainingSec: number } — from the /disc command ("You can use a new discipline in X minutes Y seconds." / "You are ready to use a new discipline now." => 0); the message never names a discipline
   LOG_ACTIVITY       = 'LOG_ACTIVITY',      // no data — heartbeat (throttled) emitted when any non-empty log line is read, so the overlay's "Log not updating" check isn't fooled by quiet non-combat periods
   WARNING_BANNER     = 'WARNING_BANNER',    // data: { message: string, code?: string, level?: 'warning'|'info' } — generic user-facing banner; `code` lets main/index.ts react to specific ones (e.g. 'memory-detection-disabled') without string-matching the message; `level` picks banner color (default 'warning')

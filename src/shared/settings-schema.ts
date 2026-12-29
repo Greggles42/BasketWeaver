@@ -32,6 +32,7 @@ export const SETTINGS: Record<string, SettingDef> = {
   // ── Weave key / DW no-roll ────────────────────────────────
   KEYSTROKE_GRADING:        bool(true),
   TANK_DEATH_MONITOR:       bool(true),
+  TANKING_MODE:             bool(true),
   INFERRED_DW_CHECKS:       bool(true),
   DW_NO_ROLL_MODE:          en(true, ['on', 'off', 'hit', 'miss']),
   WEAVE_AUDIO_MODE:         en(true, ['standard', 'allHit', 'noRollWhiff']),

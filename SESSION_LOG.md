@@ -8,6 +8,36 @@ detail lives in commit messages and the conversation itself, not here.
 Check `git status` / `git log -5` against this file's "uncommitted" claims —
 this file can go stale, git can't.
 
+## 2026-12-29 (3.0.0-beta.3 release)
+
+- Beta 3 contains every entry below marked "uncommitted" down to 2026-12-22: Tanking Mode, warrior Evasive/Defensive timers, Mend timer, leaderboard purge + loading prompt. Pre-release on GitHub with the installer; `latest.yml` intentionally not attached, as with beta 1/2.
+- Left out of the commit: `scripts/`, `src/icon/basketweaver-repo-card.*`, `.claude/`. None of the features have been tested in game yet.
+
+## 2026-12-29 (Tanking Mode) — uncommitted
+
+- New `TANKING_MODE` toggle (default off; Settings > Tracking and tray). Window grows 104 -> 176 px (`overlayHeight()` in config.ts, `setTankingMode`/`applyOverlaySize` in main; shifts up if it would leave the screen). Cells 1-4 = swings of the round, 5 = kick/bash/backstab, 6 = flurry/rampage/NPC riposte/5th+ swing, plus an NPC swing track aligned with the weave track.
+- `src/main/incoming-parse.ts` (regexes) -> `INCOMING_ATTACK` / `INCOMING_BURST` -> `src/renderer/incoming-tracker.ts` (pure: batching, routing, interval inference) -> `src/renderer/tank-panel.ts` (shared drawing). Source is the chat log in all modes: the Zeal pipe only says "X missed".
+- Interval = smallest recurring gap over all pairs of round starts, so an out-of-phase off hand doesn't halve it. Tolerances/timeouts are constants in incoming-tracker.ts.
+- The overlay styles now use `cfg.WINDOW_HEIGHT` (not `canvas.height`) for footer / grade / summary, since the canvas can be taller.
+- Tests: `tests/incoming-parse.test.ts`, `tests/incoming-tracker.test.ts`. Run in the app with a simulated log (both styles, resize, bottom of screen, Rogue Mode). Open: not tested in game; check the inferred interval on a real mob, before and after slow. If the mode is on at launch with a shifted-up window, turning it off doesn't move it back down.
+
+## 2026-12-29 (Warrior Evasive / Defensive timers) — uncommitted
+
+- New `BUFF_CHANGED` buffs `evasive` / `defensive`, emitted by log-reader (both paths) and zeal-reader via `tryEmitWarriorStance`. Patterns are anchored to "You assume ...", so other players' "<Name> assumes ..." lines never trigger. No class detection: only warriors can produce the line.
+- 180 s active, 900 s base reuse, min level 52 / 55 (eqmacemu-src `CastDiscipline` / `DisciplineUseLevel`); level 60+ = 7:48 / 10:30. Uses the shared `discReadyAt`. Chip, depleting bar (Innerflame's row), banner and `disciplinesUsed` as for the Monk discs.
+- Tests: `tests/warrior-disciplines.test.ts`. Not run in-app; no log with the player's own "You assume ..." line was found, the text comes from the server's spell data.
+
+## 2026-12-23 (Mend skill timer) — uncommitted
+
+- New `EvType.MEND_USED`, emitted by log-reader (both paths) and zeal-reader on `MEND_PATTERNS` (config.ts): success, critical, worsen and fail lines all start the timer; "Ability recovery time not yet met." does not match. Strings/reuse verified against eqmacemu-src (`Handle_OP_Mend`, `MendReuseTime = 290`, timer = 289 s, `MEND_REUSE_SEC` in `shared/discipline-timers.ts`).
+- `overlay-core` keeps `mendReadyAt` (separate from the shared `discReadyAt`; persists through death/zone). Both overlays draw a green "MEND m:ss" header chip via `drawDisciplineChip` after the DISC chip; hidden when ready or never used.
+- Not run in-app; no settings toggle (disciplines have none either). Only starts counting once a Mend is seen in the log — a timer already running when the app starts isn't known.
+
+## 2026-12-22 (local leaderboard purge + loading prompt) — uncommitted
+
+- `LeaderboardManager`: when the local file reaches 2000 fights (`PURGE_TRIGGER`), it's trimmed to the top 500 by `totalDps` overall (`PURGE_KEEP`), in `addRecord` and on `load()`. The per-mob top-100 prune still runs first. Purged records that were still `pending` upload are dropped too.
+- Leaderboard window shows a spinner "Loading leaderboard…" row until the first data arrives (empty-state text now only shows after load). Typecheck clean; not run in-app.
+
 ## 2026-12-14 (Tank Death Monitoring) — uncommitted
 
 - New `TANK_DEATH_MONITOR` toggle (default on, Tracking tab "Tank Death"). `src/main/tank-monitor.ts` is a pure state machine: raid-chat chain lines (`X tells the raid, 'D&D 333 CH - Name - 100%'`, `CHAIN_RE` in log-reader) establish a tank after 10 s on one name; 3 consecutive casts on another name swap it; 30 s gap resets the candidate, 5 min idle forgets the tank. `has been slain by` for the tank emits `EvType.TANK_DIED` (global check in `processLine`, no early return, skipped when `noGlobal`).

@@ -14,6 +14,9 @@ import { debugMonitor } from './debug-monitor'
 import { appendCappedLog } from './capped-log'
 
 const MAX_PER_MOB = 100
+/** When the local file reaches this many fights, trim to the top PURGE_KEEP by totalDps. */
+const PURGE_TRIGGER = 2000
+const PURGE_KEEP = 500
 
 /**
  * Mobs whose kills may be uploaded to the online leaderboard.
@@ -178,6 +181,10 @@ export class LeaderboardManager {
         const raw = fs.readFileSync(this.filePath, 'utf8')
         const parsed = JSON.parse(raw)
         if (Array.isArray(parsed)) this.records = parsed
+        if (this.records.length >= PURGE_TRIGGER) {
+          this.records = this.records.sort((a, b) => b.totalDps - a.totalDps).slice(0, PURGE_KEEP)
+          this.save()
+        }
       }
     } catch {
       this.records = []
@@ -211,6 +218,15 @@ export class LeaderboardManager {
     if (mobRecords.length > MAX_PER_MOB) {
       const toRemove = new Set(mobRecords.slice(MAX_PER_MOB).map(r => r.id))
       this.records = this.records.filter(r => !toRemove.has(r.id))
+    }
+
+    // Global purge: once the file reaches PURGE_TRIGGER fights, keep only the
+    // PURGE_KEEP highest totalDps fights overall.
+    if (this.records.length >= PURGE_TRIGGER) {
+      this.records = [...this.records]
+        .sort((a, b) => b.totalDps - a.totalDps)
+        .slice(0, PURGE_KEEP)
+      this.log(`[Leaderboard] Purged local file to top ${PURGE_KEEP} fights by total DPS`)
     }
 
     this.save()

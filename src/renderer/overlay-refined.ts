@@ -13,7 +13,7 @@
  *   overlay.toggleOrientation() / toggleHighContrast() / etc.
  */
 
-import { DISCIPLINE_COLORS, formatCooldown } from '../shared/discipline-timers'
+import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown } from '../shared/discipline-timers'
 import { lookupMobAc } from '../shared/mob-ac'
 import { EVADE_STRIP_H, now, GradeScreen, RogueSummaryScreen, rgbaHex } from './overlay-anim'
 import { OverlayCore } from './overlay-core'
@@ -181,8 +181,8 @@ export class RefinedOverlay extends OverlayCore {
   // ── Draw ────────────────────────────────────────────────────
   protected override draw(): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
-    ctx.clearRect(0,0,w,h)
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
+    ctx.clearRect(0,0,w,this.canvas.height)
 
     // Backgrounds
     ctx.fillStyle = PAL.bg; ctx.fillRect(0,0,w,h)
@@ -207,6 +207,8 @@ export class RefinedOverlay extends OverlayCore {
     this.drawBanners()
     if (this.gradeScreen) this.drawGradeScreen(this.gradeScreen)
     if (this.rogueSummaryScreen) this.drawRogueSummaryScreen(this.rogueSummaryScreen)
+    this.drawIncoming({ bg: PAL.bg, track: PAL.highway, divider: PAL.divider, text: PAL.text, dim: PAL.textDim,
+      hitLine: PAL.hitZone, font: '"JetBrains Mono", monospace' })
   }
 
   private drawNoLogNotice(): void {
@@ -330,6 +332,17 @@ export class RefinedOverlay extends OverlayCore {
     ctx.fillRect(0, y, Math.trunc(w * frac), h)
   }
 
+  /** Warrior Evasive / Defensive. Only one can be active, and never alongside a
+   *  Monk discipline, so it shares Innerflame's row. */
+  private drawWarriorStanceBar(y: number, h: number): void {
+    const until = Math.max(this.evasiveUntil, this.defensiveUntil)
+    const frac = until > 0 ? Math.max(0, (until - now()) / WARRIOR_STANCE_MS) : 0
+    if (frac <= 0) return
+    const color = this.evasiveUntil > this.defensiveUntil ? DISCIPLINE_COLORS.evasive : DISCIPLINE_COLORS.defensive
+    this.ctx.fillStyle = this.rgba(color, 0.55 + frac * 0.35)
+    this.ctx.fillRect(0, y, Math.trunc(this.canvas.width * frac), h)
+  }
+
   private drawStonestanceBar(y: number, h: number): void {
     const frac = this.stonestanceUntil > 0 ? Math.max(0, (this.stonestanceUntil - now()) / 12000) : 0
     if (frac <= 0) return
@@ -346,6 +359,7 @@ export class RefinedOverlay extends OverlayCore {
     ctx.fillStyle = PAL.headerFooter; ctx.fillRect(0, 0, w, HEADER_H)
     ctx.fillStyle = PAL.divider;      ctx.fillRect(0, HEADER_H - 1, w, 1)
     this.drawInnerflameBar(HEADER_H - 2, 2)
+    this.drawWarriorStanceBar(HEADER_H - 2, 2)
     this.drawWhirlwindBar(HEADER_H - 4, 2)
     this.drawStonestanceBar(HEADER_H - 6, 2)
 
@@ -406,10 +420,13 @@ export class RefinedOverlay extends OverlayCore {
     buffX = this.drawDisciplineChip(ctx, buffX, 'INNERFLAME', DISCIPLINE_COLORS.innerflame, this.innerflameUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'WHIRLWIND',  DISCIPLINE_COLORS.whirlwind, this.whirlwindUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'STONESTANCE', DISCIPLINE_COLORS.stonestance, this.stonestanceUntil, 0)
+    buffX = this.drawDisciplineChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil, 0)
+    buffX = this.drawDisciplineChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil, 0)
     // One shared cooldown chip, shown once no discipline's active window is running.
-    if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil)) {
+    if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil, this.evasiveUntil, this.defensiveUntil)) {
       buffX = this.drawDisciplineChip(ctx, buffX, 'DISC', '#94a3b8', 0, this.discReadyAt)
     }
+    buffX = this.drawDisciplineChip(ctx, buffX, 'MEND', MEND_COLOR, 0, this.mendReadyAt)
 
     // Right-side
     ctx.textAlign = 'right'
@@ -471,10 +488,11 @@ export class RefinedOverlay extends OverlayCore {
 
   private drawFooter(): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.fillStyle = PAL.headerFooter; ctx.fillRect(0, h - FOOTER_H, w, FOOTER_H)
     ctx.fillStyle = PAL.divider;      ctx.fillRect(0, h - FOOTER_H, w, 1)
     this.drawInnerflameBar(h - FOOTER_H, 2)
+    this.drawWarriorStanceBar(h - FOOTER_H, 2)
     this.drawWhirlwindBar(h - FOOTER_H + 2, 2)
     this.drawStonestanceBar(h - FOOTER_H + 4, 2)
     ctx.textBaseline = 'middle'
@@ -874,7 +892,7 @@ export class RefinedOverlay extends OverlayCore {
 
   private drawGradeScreen(gs: GradeScreen): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     const a = gs.alpha
     if (a <= 0) return
     const g = gs.result
@@ -1060,7 +1078,7 @@ export class RefinedOverlay extends OverlayCore {
 
   private drawRogueSummaryScreen(rs: RogueSummaryScreen): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     const a = rs.alpha
     if (a <= 0) return
     const r = rs.result

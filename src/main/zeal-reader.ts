@@ -309,6 +309,10 @@ export class ZealReader {
   private stonestanceLostRe:   RegExp[]
   private discTimerRe:         RegExp[]
   private discReadyRe:         RegExp[]
+  private evasiveGainedRe:     RegExp[]
+  private defensiveGainedRe:   RegExp[]
+  private stanceLostRe:        RegExp[]
+  private mendRe:          RegExp[]
   private hideSuccessRe:   RegExp[]
   private hideFailRe:      RegExp[]
   private evadeSuccessRe:  RegExp[]
@@ -337,6 +341,10 @@ export class ZealReader {
     this.stonestanceLostRe   = compile(cfg.STONESTANCE_LOST_PATTERNS)
     this.discTimerRe         = compile(cfg.DISC_TIMER_PATTERNS)
     this.discReadyRe         = compile(cfg.DISC_READY_PATTERNS)
+    this.evasiveGainedRe     = compile(cfg.EVASIVE_GAINED_PATTERNS)
+    this.defensiveGainedRe   = compile(cfg.DEFENSIVE_GAINED_PATTERNS)
+    this.stanceLostRe        = compile(cfg.WARRIOR_STANCE_LOST_PATTERNS)
+    this.mendRe             = compile(cfg.MEND_PATTERNS)
     this.hideSuccessRe      = compile(cfg.HIDE_SUCCESS_PATTERNS)
     this.hideFailRe         = compile(cfg.HIDE_FAIL_PATTERNS)
     this.evadeSuccessRe     = compile(cfg.EVADE_SUCCESS_PATTERNS)
@@ -1011,6 +1019,19 @@ export class ZealReader {
     }
   }
 
+  /** Warrior Evasive / Defensive (the player's own only). Returns true if the line matched. */
+  private tryEmitWarriorStance(text: string, now: number): boolean {
+    const emit = (buff: 'evasive' | 'defensive', active: boolean): void =>
+      this.emit({ type: EvType.BUFF_CHANGED, ts: now, data: { buff, active } })
+    if (this.evasiveGainedRe.some(r => r.test(text)))   { emit('evasive', true); return true }
+    if (this.defensiveGainedRe.some(r => r.test(text))) { emit('defensive', true); return true }
+    if (this.stanceLostRe.some(r => r.test(text))) {
+      emit('evasive', false); emit('defensive', false)
+      return true
+    }
+    return false
+  }
+
   /** Text-pattern matching for messages that don't have a specific LogType
    *  handler: OOR, cursor blocked, haste, and weapon detection. */
   private processTextPatterns(text: string, now: number): void {
@@ -1131,6 +1152,8 @@ export class ZealReader {
       return
     }
 
+    if (this.tryEmitWarriorStance(text, now)) return
+
     // /disc output — shared discipline reuse timer (never names the discipline)
     for (const re of this.discTimerRe) {
       const m = re.exec(text)
@@ -1141,6 +1164,11 @@ export class ZealReader {
     }
     if (this.discReadyRe.some(r => r.test(text))) {
       this.emit({ type: EvType.DISC_TIMER, ts: now, data: { remainingSec: 0 } })
+      return
+    }
+
+    if (this.mendRe.some(r => r.test(text))) {
+      this.emit({ type: EvType.MEND_USED, ts: now, data: {} })
       return
     }
 

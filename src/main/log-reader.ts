@@ -17,6 +17,7 @@ import { type ConfigType } from '../shared/config'
 import { parseHaste, calcInterval, parseAtkRating } from './haste-calc'
 import { debugMonitor } from './debug-monitor'
 import { TankMonitor } from './tank-monitor'
+import { parseIncoming } from './incoming-parse'
 
 const PREFIX_RE = /^\[.+?\]\s*/
 const DAMAGE_RE = /for\s+(\d+)\s+point/i
@@ -397,6 +398,10 @@ export class LogReader {
   private stonestanceLostRe:   RegExp[]
   private discTimerRe:         RegExp[]
   private discReadyRe:         RegExp[]
+  private evasiveGainedRe:     RegExp[]
+  private defensiveGainedRe:   RegExp[]
+  private stanceLostRe:        RegExp[]
+  private mendRe:          RegExp[]
   private hideSuccessRe:   RegExp[]
   private hideFailRe:      RegExp[]
   private evadeSuccessRe:  RegExp[]
@@ -469,8 +474,12 @@ export class LogReader {
     this.stonestanceLostRe   = compile(cfg.STONESTANCE_LOST_PATTERNS)
     this.discTimerRe         = compile(cfg.DISC_TIMER_PATTERNS)
     this.discReadyRe         = compile(cfg.DISC_READY_PATTERNS)
+    this.evasiveGainedRe     = compile(cfg.EVASIVE_GAINED_PATTERNS)
+    this.defensiveGainedRe   = compile(cfg.DEFENSIVE_GAINED_PATTERNS)
+    this.stanceLostRe        = compile(cfg.WARRIOR_STANCE_LOST_PATTERNS)
+    this.mendRe             = compile(cfg.MEND_PATTERNS)
     this.hideSuccessRe      = compile(cfg.HIDE_SUCCESS_PATTERNS)
-    this.hideFailRe         = compile(cfg.HIDE_FAIL_PATTERNS)
+    this.hideFailRe        = compile(cfg.HIDE_FAIL_PATTERNS)
     this.evadeSuccessRe     = compile(cfg.EVADE_SUCCESS_PATTERNS)
     this.evadeFailRe        = compile(cfg.EVADE_FAIL_PATTERNS)
     this.critHitRe          = compile(cfg.CRIT_HIT_PATTERNS)
@@ -692,6 +701,19 @@ export class LogReader {
           const tankName = this.tankMonitor.onSlain(slain[1], now)
           if (tankName) this.emit({ type: EvType.TANK_DIED, ts: now, data: { tankName, killer: slain[2].trim() } })
         }
+      }
+    }
+
+    // ── Tanking Mode — NPC melee aimed at the player. Doesn't return: "but YOU riposte!" and
+    // "... ripostes!" lines still have to reach the riposte handling below. ──
+    if (!this.noGlobal && this.cfg.TANKING_MODE) {
+      const inc = parseIncoming(content)
+      if (inc?.kind === 'attack') {
+        this.emit({ type: EvType.INCOMING_ATTACK, ts: now,
+          data: { attacker: inc.attacker, verb: inc.verb, result: inc.result, damage: inc.damage } })
+      } else if (inc) {
+        this.emit({ type: EvType.INCOMING_BURST, ts: now,
+          data: { attacker: inc.attacker, kind: inc.burst, victim: inc.victim } })
       }
     }
 
@@ -963,8 +985,12 @@ export class LogReader {
         this.emit({ type: EvType.BUFF_CHANGED, ts: now, data: { buff: 'stonestance', active: true } })
       } else if (this.stonestanceLostRe.some(r => r.test(content))) {
         this.emit({ type: EvType.BUFF_CHANGED, ts: now, data: { buff: 'stonestance', active: false } })
+      } else if (this.tryEmitWarriorStance(content, now)) {
+        // handled
       } else if (this.tryEmitDiscReadout(content, now)) {
         // handled
+      } else if (this.mendRe.some(r => r.test(content))) {
+        this.emit({ type: EvType.MEND_USED, ts: now, data: {} })
       } else if (this.hideSuccessRe.some(r => r.test(content))) {
         this.emit({ type: EvType.EVADE_USED, ts: now, data: { kind: 'hide', success: true } })
       } else if (this.hideFailRe.some(r => r.test(content))) {
@@ -1304,7 +1330,12 @@ export class LogReader {
       this.emit({ type: EvType.BUFF_CHANGED, ts: now, data: { buff: 'stonestance', active: false } })
       return
     }
+    if (this.tryEmitWarriorStance(content, now)) return
     if (this.tryEmitDiscReadout(content, now)) return
+    if (this.mendRe.some(r => r.test(content))) {
+      this.emit({ type: EvType.MEND_USED, ts: now, data: {} })
+      return
+    }
 
     // ── Rogue Hide / in-combat Evade reuse tracking ─────────────
     if (this.hideSuccessRe.some(r => r.test(content))) {
@@ -1414,6 +1445,19 @@ export class LogReader {
       this.offhandCrushPending = false
       this.emit({ type: EvType.COMBAT_START, ts: now })
     }
+  }
+
+  /** Warrior Evasive / Defensive (the player's own only). Returns true if the line matched. */
+  private tryEmitWarriorStance(content: string, now: number): boolean {
+    const emit = (buff: 'evasive' | 'defensive', active: boolean): void =>
+      this.emit({ type: EvType.BUFF_CHANGED, ts: now, data: { buff, active } })
+    if (this.evasiveGainedRe.some(r => r.test(content)))   { emit('evasive', true); return true }
+    if (this.defensiveGainedRe.some(r => r.test(content))) { emit('defensive', true); return true }
+    if (this.stanceLostRe.some(r => r.test(content))) {
+      emit('evasive', false); emit('defensive', false)
+      return true
+    }
+    return false
   }
 
   /** /disc output: emits DISC_TIMER { remainingSec } (0 = ready). Returns true if the line matched. */

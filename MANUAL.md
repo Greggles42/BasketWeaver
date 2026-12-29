@@ -474,6 +474,26 @@ during active combat or on the grade screen.
 | **NET DPS** | Total melee DPS for the fight (mainhand + fist + procs) |
 | **WEAVED DPS** | DPS contributed specifically by fist weave attacks |
 
+### Tanking Mode
+
+Turn on **Tanking Mode** in Settings → Tracking, or from the tray menu. The
+overlay gets taller and shows the melee coming at you. It works alongside
+weaving and Rogue Mode, and needs the chat log in every tracking mode.
+
+| Cell | Shows |
+|---|---|
+| **1–4** | Each swing of the current attack round: damage, or MISS / DODGE / PARRY / BLOCK / RIPOSTE / ABSORB / INVULN |
+| **5 (Special)** | Kick, bash or backstab |
+| **6 (Aux)** | Damage outside the normal round, summed: flurry, rampage, the NPC's ripostes of your swings, or a 5th+ swing |
+
+The track below the cells predicts the NPC's next rounds. It lines up with the
+weave track, and says *learning…* until enough rounds have been seen. It relearns
+after a slow. The panel follows your target if it is hitting you, otherwise the
+mob that is.
+
+Limits: after a flurry, the NPC's normal off-hand swings also count as Aux (the
+log doesn't separate them), and mobs with identical names are treated as one.
+
 ### Overlay Styles
 
 Two visual styles are available via Settings → **Overlay Style**:
@@ -711,6 +731,7 @@ Right-click the Basketweaver icon in the system tray to open the menu.
 | **Buff Notification Sounds** | Toggle buff detection sounds on / off |
 | **Reset Window Position** | Snap overlay to a safe central position on the primary monitor |
 | **Freeze Window Position** | Lock the overlay window so it cannot be dragged |
+| **Tanking Mode** | Show / hide the incoming damage panel |
 | **Recent Fights** | Last 5 fight results; click any entry to copy full stats to clipboard |
 | **Top Crits** | Your top critical hits this session (mob name, damage, date) |
 | **Top Huge Rounds** | Your top huge-round totals this session (mob name, damage, date) |

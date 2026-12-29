@@ -12,15 +12,17 @@ import { EvType, type GameEvent, type HitRecord } from '../shared/events'
 import { RhythmEngine, type GradeResult } from './rhythm-engine'
 import { AudioManager } from './audio-manager'
 import type { EncounterRecord } from '../shared/leaderboard-types'
-import { computeDiscReuseSeconds } from '../shared/discipline-timers'
+import { computeDiscReuseSeconds, MEND_REUSE_SEC, WARRIOR_STANCE_MS } from '../shared/discipline-timers'
 import { BackstabTimer } from './backstab-timer'
 import { EvadeTimer } from './evade-timer'
+import { IncomingTracker, type BurstKind, type SwingResult } from './incoming-tracker'
+import { drawTankPanel, type TankPalette } from './tank-panel'
 import { trace, traceRecording, setRunwaySnapshotProvider } from './weave-trace'
 import { COMBAT_IDLE_TIMEOUT_MS, now, bestWindowDamage, DEBUFF_ALERT_SOUND_NAMES, Banner, GradeScreen, RogueSummaryScreen, Shard } from './overlay-anim'
 
 export type BannerKind =
   | 'weaponMode' | 'swingTimer' | 'maxHit' | 'cursor' | 'oor' | 'weapon' | 'offhand' | 'message' | 'haste'
-  | 'avatar' | 'savagery' | 'whirlwind' | 'stonestance' | 'evade' | 'monsterCrit' | 'crit'
+  | 'avatar' | 'savagery' | 'whirlwind' | 'stonestance' | 'evasive' | 'defensive' | 'evade' | 'monsterCrit' | 'crit'
   | 'swapBackstab' | 'swapDps' | 'autoCal' | 'hugeRound' | 'copied' | 'clipboardError'
 export interface BannerArgs {
   name?: string; delay?: number; hastePct?: number; interval?: number
@@ -61,6 +63,8 @@ export abstract class OverlayCore {
       case 'savagery':      return { text: a.text ?? '', color: '#f97316' }
       case 'whirlwind':     return { text: 'Whirlwind', color: '#c084fc' }
       case 'stonestance':   return { text: 'Stonestance', color: '#9ca3af' }
+      case 'evasive':       return { text: 'Evasive', color: '#38bdf8' }
+      case 'defensive':     return { text: 'Defensive', color: '#facc15' }
       case 'evade':         return { text: a.text ?? '', color: a.success ? '#5ad4ff' : '#8189a8' }
       case 'monsterCrit':   return { text: 'Monster Crit', color: '#ff4444' }
       case 'crit':          return { text: 'Crit', color: a.backstabCrit ? '#ff4444' : '#ffffff' }
@@ -89,6 +93,34 @@ export abstract class OverlayCore {
     this.backstab = new BackstabTimer(this.cfg.ROGUE_SWAP_WARN_MS)
     this.evade = new EvadeTimer()
     // Subclass constructors call computeLayout() once their own fields exist.
+  }
+
+  /** Tanking Mode: NPC melee aimed at the player. Independent of weave / rogue combat state. */
+  readonly incoming = new IncomingTracker()
+
+  /** Draws the Tanking Mode panel in the extra height below the normal overlay. */
+  protected drawIncoming(palette: TankPalette): void {
+    if (!this.cfg.TANKING_MODE) return
+    const t = now()
+    drawTankPanel(this.ctx, { x: 0, y: this.cfg.WINDOW_HEIGHT, w: this.cfg.WINDOW_WIDTH, h: this.cfg.TANK_PANEL_HEIGHT },
+      this.incoming.view(t, this.currentTarget), t, this.hzX + this.cfg.HIT_ZONE_VISUAL_OFFSET, this.speed, palette)
+  }
+
+  private handleIncoming(ev: GameEvent): void {
+    const d = ev.data ?? {}
+    switch (ev.type) {
+      case EvType.INCOMING_ATTACK:
+        this.incoming.onAttack(d.attacker as string, d.verb as string, d.result as SwingResult, d.damage as number, ev.ts)
+        break
+      case EvType.INCOMING_BURST:
+        this.incoming.playerName = this.charName || this.cfg.LEADERBOARD_CHARACTER_NAME
+        this.incoming.onBurst(d.attacker as string, d.kind as BurstKind, d.victim as string | undefined, ev.ts)
+        break
+      case EvType.MOB_SLOWED:   this.incoming.onSpeedChanged((d.mobName as string) ?? ''); break
+      case EvType.MOB_DIED:     this.incoming.onMobDied((d.mobName as string) ?? ''); break
+      case EvType.COMBAT_END:                              // you died, zoned or logged in
+      case EvType.ZONE_CHANGED: this.incoming.reset(); break
+    }
   }
 
   protected canvas: HTMLCanvasElement
@@ -194,9 +226,14 @@ export abstract class OverlayCore {
   protected innerflameUntil  = 0   // performance.now() expiry; 0 = inactive
   protected whirlwindUntil   = 0   // performance.now() expiry; 0 = inactive
   protected stonestanceUntil = 0   // performance.now() expiry; 0 = inactive
+  protected evasiveUntil     = 0   // performance.now() expiry; 0 = inactive
+  protected defensiveUntil   = 0   // performance.now() expiry; 0 = inactive
   // The server uses ONE shared reuse timer for all disciplines: performance.now()
   // timestamp when any discipline becomes usable again. Persists through death/zone.
   protected discReadyAt = 0
+  // Monk Mend skill reuse (independent of the discipline timer): performance.now()
+  // timestamp when Mend is usable again. Persists through death/zone.
+  protected mendReadyAt = 0
   // ── Time-weighted average haste% across the fight ─────────────
   // Haste can change mid-fight (clicky, disc, or auto-calibration correcting a
   // wrong initial read) — track how long each value held so the displayed and
@@ -235,7 +272,8 @@ export abstract class OverlayCore {
 
   /** Nothing is animating or fighting: a repaint would look identical, so the loop can run slowly. */
   protected isIdleFrame(t: number): boolean {
-    return !this.cfg.ROGUE_MODE_ENABLED && !this.rhythm.inCombat && t > this.postCombatGlideUntil &&
+    return !(this.cfg.TANKING_MODE && this.incoming.view(t, this.currentTarget)) &&
+      !this.cfg.ROGUE_MODE_ENABLED && !this.rhythm.inCombat && t > this.postCombatGlideUntil &&
       this.banners.length === 0 && !this.gradeScreen && !this.rogueSummaryScreen && !this.copyFlash &&
       this.weaveShards.length === 0 && !this.extraAnimating() &&
       this.hitFlash <= 0 && this.missFlash <= 0 && this.dwNoRollFlash <= 0 && this.clipWarn <= 0 && this.wuProcFlash <= 0 &&
@@ -367,6 +405,7 @@ export abstract class OverlayCore {
   protected handleGameEventInner(ev: GameEvent): void {
     this.lastLogActivityTs = now()
     const ts = ev.ts
+    if (this.cfg.TANKING_MODE) this.handleIncoming(ev)
     switch (ev.type) {
       case EvType.COMBAT_START:
         if (this.cfg.ROGUE_MODE_ENABLED) {
@@ -408,6 +447,8 @@ export abstract class OverlayCore {
           if (this.innerflameUntil > t0) this.rhythm.disciplinesUsed.add('innerflame')
           if (this.whirlwindUntil  > t0) this.rhythm.disciplinesUsed.add('whirlwind')
           if (this.stonestanceUntil > t0) this.rhythm.disciplinesUsed.add('stonestance')
+          if (this.evasiveUntil    > t0) this.rhythm.disciplinesUsed.add('evasive')
+          if (this.defensiveUntil  > t0) this.rhythm.disciplinesUsed.add('defensive')
         }
         this.lastCombatActivity = ts
         break
@@ -826,6 +867,10 @@ export abstract class OverlayCore {
         this.discReadyAt = rem > 0 ? now() + rem * 1000 : 0
         break
       }
+      case EvType.MEND_USED: {
+        this.mendReadyAt = now() + MEND_REUSE_SEC * 1000
+        break
+      }
       case EvType.BUFF_CHANGED: {
         const buff   = ev.data?.buff   as string
         const active = ev.data?.active as boolean
@@ -881,6 +926,17 @@ export abstract class OverlayCore {
             this.discReadyAt = t + computeDiscReuseSeconds('stonestance', this.cfg.CHARACTER_LEVEL) * 1000
             this.pushStyled('stonestance', 3000)
             if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add('stonestance')
+          }
+        }
+        if (buff === 'evasive' || buff === 'defensive') {
+          const t = now()
+          const until = active ? t + WARRIOR_STANCE_MS : 0
+          if (buff === 'evasive') this.evasiveUntil = until
+          else this.defensiveUntil = until
+          if (active) {
+            this.discReadyAt = t + computeDiscReuseSeconds(buff, this.cfg.CHARACTER_LEVEL) * 1000
+            this.pushStyled(buff, 3000)
+            if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add(buff)
           }
         }
         break
@@ -1059,7 +1115,7 @@ export abstract class OverlayCore {
       case ' ': this.gradeScreen?.dismiss(); break
       case 'ArrowUp':   this.rhythm.adjustInterval(+0.25); break
       case 'ArrowDown': this.rhythm.adjustInterval(-0.25); break
-      case 'r': case 'R': this.resetTrack(); break
+      case 'r': case 'R': this.resetTrack(); this.incoming.reset(); break
       case 'v': case 'V': this.copyToClipboard(); break
     }
   }
@@ -1339,6 +1395,8 @@ export abstract class OverlayCore {
     }
     this.whirlwindUntil = 0
     this.stonestanceUntil = 0
+    this.evasiveUntil = 0
+    this.defensiveUntil = 0
   }
 
   protected flushBuffs(fightDuration: number): { avatar: number; savagery: number; innerflame: number } {

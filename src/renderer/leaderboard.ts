@@ -94,7 +94,9 @@ function render(): void {
   statusText.textContent = `${rows.length} record${rows.length !== 1 ? 's' : ''} (${allRecords.length} total)`
 
   if (rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="20" class="empty">No records match the current filters.</td></tr>'
+    tbody.innerHTML = allRecords.length === 0
+      ? '<tr><td colspan="20" class="empty">No records yet. Kill some mobs!</td></tr>'
+      : '<tr><td colspan="20" class="empty">No records match the current filters.</td></tr>'
     return
   }
 
@@ -356,7 +358,10 @@ window.leaderboardAPI.onConfig((cfg) => {
 
 // ── Init ──────────────────────────────────────────────────────
 
+statusText.textContent = 'Loading…'
+// Let the loading row paint before the (potentially large) first render blocks the thread.
+
 window.leaderboardAPI.getAll().then(records => {
   allRecords = records as R[]
-  render()
+  requestAnimationFrame(() => setTimeout(render, 0))
 })

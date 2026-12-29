@@ -13,7 +13,7 @@
  */
 
 import { lookupMobAc } from '../shared/mob-ac'
-import { DISCIPLINE_COLORS, formatCooldown } from '../shared/discipline-timers'
+import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown } from '../shared/discipline-timers'
 import { EVADE_STRIP_H, now, Banner, GradeScreen, RogueSummaryScreen, rgbaHex } from './overlay-anim'
 import { OverlayCore, type BannerKind, type BannerArgs } from './overlay-core'
 
@@ -76,6 +76,8 @@ export class HighContrastOverlay extends OverlayCore {
       case 'savagery':      return { text: (a.text ?? '').toUpperCase(), color: '#f97316' }
       case 'whirlwind':     return { text: 'WHIRLWIND', color: '#c084fc' }
       case 'stonestance':   return { text: 'STONESTANCE', color: '#9ca3af' }
+      case 'evasive':       return { text: 'EVASIVE', color: '#38bdf8' }
+      case 'defensive':     return { text: 'DEFENSIVE', color: '#facc15' }
       case 'evade':         return { text: a.text ?? '', color: a.success ? HC.evadeText : HC.textDim }
       case 'monsterCrit':   return { text: 'MONSTER CRIT', color: '#ff4444' }
       case 'crit':          return { text: 'CRIT', color: a.backstabCrit ? '#ff4444' : '#ffffff' }
@@ -191,8 +193,8 @@ export class HighContrastOverlay extends OverlayCore {
   // ── Draw ────────────────────────────────────────────────────
   protected override draw(): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
-    ctx.clearRect(0,0,w,h)
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
+    ctx.clearRect(0,0,w,this.canvas.height)
     ctx.fillStyle = HC.bg; ctx.fillRect(0,0,w,h)
 
     // Top accent rule
@@ -221,6 +223,8 @@ export class HighContrastOverlay extends OverlayCore {
 
     // Bottom accent rule
     ctx.fillStyle = HC.accent; ctx.fillRect(0, h - 2, w, 2)
+    this.drawIncoming({ bg: HC.bg, track: '#000000', divider: '#555555', text: HC.text, dim: '#b0b0b0',
+      hitLine: HC.hitZone, font: '"Archivo", sans-serif' })
   }
 
   private drawNoLogNotice(): void {
@@ -299,6 +303,17 @@ export class HighContrastOverlay extends OverlayCore {
     const alpha = 0.65 + frac * 0.30
     this.ctx.fillStyle = `rgba(192,132,252,${alpha.toFixed(2)})`
     this.ctx.fillRect(0, y, Math.trunc(w * frac), h)
+  }
+
+  /** Warrior Evasive / Defensive. Only one can be active, and never alongside a
+   *  Monk discipline, so it shares Innerflame's row. */
+  private drawWarriorStanceBar(y: number, h: number): void {
+    const until = Math.max(this.evasiveUntil, this.defensiveUntil)
+    const frac = until > 0 ? Math.max(0, (until - now()) / WARRIOR_STANCE_MS) : 0
+    if (frac <= 0) return
+    const color = this.evasiveUntil > this.defensiveUntil ? DISCIPLINE_COLORS.evasive : DISCIPLINE_COLORS.defensive
+    this.ctx.fillStyle = this.rgba(color, 0.65 + frac * 0.30)
+    this.ctx.fillRect(0, y, Math.trunc(this.canvas.width * frac), h)
   }
 
   private drawStonestanceBar(y: number, h: number): void {
@@ -401,10 +416,13 @@ export class HighContrastOverlay extends OverlayCore {
     buffX = this.drawDisciplineChip(ctx, buffX, 'INNERFLAME', DISCIPLINE_COLORS.innerflame, this.innerflameUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'WHIRLWIND',  DISCIPLINE_COLORS.whirlwind, this.whirlwindUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'STONESTANCE', DISCIPLINE_COLORS.stonestance, this.stonestanceUntil, 0)
+    buffX = this.drawDisciplineChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil, 0)
+    buffX = this.drawDisciplineChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil, 0)
     // One shared cooldown chip, shown once no discipline's active window is running.
-    if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil)) {
+    if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil, this.evasiveUntil, this.defensiveUntil)) {
       buffX = this.drawDisciplineChip(ctx, buffX, 'DISC', '#94a3b8', 0, this.discReadyAt)
     }
+    buffX = this.drawDisciplineChip(ctx, buffX, 'MEND', MEND_COLOR, 0, this.mendReadyAt)
 
     // Stats right
     ctx.font = '800 15px "Archivo", sans-serif'
@@ -416,6 +434,7 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.textAlign = 'left'
 
     this.drawInnerflameBar(27, 3)
+    this.drawWarriorStanceBar(27, 3)
     this.drawWhirlwindBar(24, 3)
     this.drawStonestanceBar(21, 3)
   }
@@ -765,10 +784,11 @@ export class HighContrastOverlay extends OverlayCore {
 
   private drawFooter(): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.textBaseline = 'alphabetic'
 
     this.drawInnerflameBar(h - 30, 3)
+    this.drawWarriorStanceBar(h - 30, 3)
     this.drawWhirlwindBar(h - 33, 3)
     this.drawStonestanceBar(h - 36, 3)
 
@@ -1012,7 +1032,7 @@ export class HighContrastOverlay extends OverlayCore {
 
   private drawRogueSummaryScreen(rs: RogueSummaryScreen): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     const a = rs.alpha
     if (a <= 0) return
     const r = rs.result
@@ -1039,7 +1059,7 @@ export class HighContrastOverlay extends OverlayCore {
 
   private drawGradeScreen(gs: GradeScreen): void {
     const ctx = this.ctx
-    const w = this.canvas.width, h = this.canvas.height
+    const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     const a = gs.alpha
     if (a <= 0) return
     const g = gs.result

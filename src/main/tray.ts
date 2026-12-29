@@ -23,7 +23,7 @@ export function updateTopRecords(crits: HitRecord[], hugeRounds: HitRecord[]): v
   topHugeRounds = hugeRounds
 }
 
-export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () => void = () => {}, onSelectLog: () => void = () => {}, onResetPosition: () => void = () => {}, onOpenSettings: () => void = () => {}, onOpenLeaderboard: () => void = () => {}): Tray {
+export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () => void = () => {}, onSelectLog: () => void = () => {}, onResetPosition: () => void = () => {}, onOpenSettings: () => void = () => {}, onOpenLeaderboard: () => void = () => {}, onSetTankingMode: (on: boolean) => void = () => {}): Tray {
   // Create a simple 16×16 canvas-based tray icon
   const icon = buildTrayIcon()
   const tray = new Tray(icon)
@@ -125,6 +125,12 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
           win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
           onSave()
         },
+      },
+      {
+        label:   'Tanking Mode (Incoming Damage)',
+        type:    'checkbox',
+        checked: Config.TANKING_MODE,
+        click:   () => onSetTankingMode(!Config.TANKING_MODE),
       },
       {
         label: 'Recent Fights',

@@ -12,7 +12,7 @@ import { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard } from 'e
 import * as path from 'path'
 import * as os   from 'os'
 import { performance } from 'perf_hooks'
-import { Config } from '../shared/config'
+import { Config, overlayHeight } from '../shared/config'
 import { IPC, EvType, type GameEvent, type HitRecord } from '../shared/events'
 
 // Build-time constants injected by electron-vite define (see electron.vite.config.ts).
@@ -416,7 +416,7 @@ export function setOverlayStyle(style: 'refined' | 'highcontrast'): void {
 /** Returns true if the window center will land inside any display's work area. */
 function isPosVisible(x: number, y: number): boolean {
   const w = Config.WINDOW_WIDTH
-  const h = Config.WINDOW_HEIGHT
+  const h = overlayHeight(Config)
   const cx = x + w / 2
   const cy = y + h / 2
   return screen.getAllDisplays().some(d => {
@@ -425,8 +425,36 @@ function isPosVisible(x: number, y: number): boolean {
   })
 }
 
+/** Resize the overlay after Tanking Mode is switched. It grows downward; near the bottom of the screen it
+ *  moves up just enough to fit, and moves back down by that amount when the panel goes away. */
+let tankShiftUp = 0
+function applyOverlaySize(): void {
+  if (!win) return
+  const b = win.getBounds()
+  const height = overlayHeight(Config)
+  if (b.height === height) return
+  let y = b.y
+  if (height > b.height) {
+    const { workArea } = screen.getDisplayMatching(b)
+    tankShiftUp = Math.max(0, Math.min(y - workArea.y, y + height - (workArea.y + workArea.height)))
+    y -= tankShiftUp
+  } else {
+    y += tankShiftUp
+    tankShiftUp = 0
+  }
+  win.setBounds({ x: b.x, y, width: b.width, height })
+}
+
+export function setTankingMode(on: boolean): void {
+  Config.TANKING_MODE = on
+  win?.webContents.send(IPC.CONFIG_PATCH, { TANKING_MODE: on })
+  applyOverlaySize()
+  saveSettings()
+}
+
 export function resetWindowPosition(): void {
   if (!win) return
+  tankShiftUp = 0
   const { x: dx, y: dy, width: dw, height: dh } = screen.getPrimaryDisplay().workArea
   const [w, h] = win.getSize()
   const nx = Math.trunc(dx + (dw - w) / 2)
@@ -610,7 +638,7 @@ let leaderboardManager: LeaderboardManager
 function createWindow(): void {
   const { x: dx, y: dy, width: dw, height: dh } = screen.getPrimaryDisplay().workArea
   const w = Config.WINDOW_WIDTH
-  const h = Config.WINDOW_HEIGHT
+  const h = overlayHeight(Config)
 
   const defaultX = Math.trunc(dx + (dw - w) / 2)
   const defaultY = Math.trunc(dy + dh - h - 80)
@@ -1239,6 +1267,7 @@ function setupIPC(): void {
       const v = coerceSetting(def, value)
       if (v === undefined) return
       ;(Config as Record<string, unknown>)[key] = v
+      if (key === 'TANKING_MODE') { setTankingMode(v as boolean); return }   // also resizes the window
       if (def.overlay) win?.webContents.send(IPC.CONFIG_PATCH, { [key]: v })
       saveSettings()
       return
@@ -1779,7 +1808,7 @@ app.whenReady().then(async () => {
   appTray = createTray(win!, () => app.quit(), saveSettings, async () => {
     const p = await pickLogFile()
     if (p) handleLogSelected(p)
-  }, resetWindowPosition, createSettingsWindow, createLeaderboardWindow)
+  }, resetWindowPosition, createSettingsWindow, createLeaderboardWindow, setTankingMode)
 
   // Check for updates (no-op in dev mode)
   setupAutoUpdater()

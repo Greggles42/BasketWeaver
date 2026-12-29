@@ -551,7 +551,7 @@
         <span class="sec-hint" id="offhandCustomSec"></span>
       </div>
 
-      <div class="row" data-tip="Your character's level. Used only to compute the real discipline reuse/recast cooldown shown for Stonestance, Whirlwind, and Innerflame — the reuse timer shrinks the further above each discipline's minimum level you are.">
+      <div class="row" data-tip="Your character's level. Used only to compute the real discipline reuse/recast cooldown shown for Stonestance, Whirlwind, Innerflame, Evasive, and Defensive — the reuse timer shrinks the further above each discipline's minimum level you are.">
         <label for="characterLevel">Character Level</label>
         <input type="number" id="characterLevel" min="1" max="65" step="1" style="width:80px" />
       </div>
@@ -595,6 +595,15 @@
         <label data-modes="log,hybrid" data-tip="Treat offhand hits as the same attack type as mainhand for timing purposes (e.g. both appear as crush)."><input type="checkbox" id="offhandCrush" /> Offhand Uses Same Damage Verb as Mainhand</label>
         <label data-tip="Monk: flag Triple Attack and Quadruple Attack procs with a small icon under the haste% readout when 3 or 4 mainhand crush hits land within 100ms of each other. Ripostes and offhand/dual-wield hits are excluded."><input type="checkbox" id="tripleAttackDetection" /> Triple/Quadruple Attack Detection</label>
         <label data-tip="Pop the green/cyan weave-window box into shards when a weave lands while the window is on target. Works in both standard and dynamic weaving."><input type="checkbox" id="weaveExplode" /> Weave Window Explode Animation</label>
+      </div>
+    </div>
+
+    <!-- ── Tanking Mode ─────────────────────────────────── -->
+    <div class="section">
+      <div class="section-title">Tanking</div>
+
+      <div class="checkbox-grid" data-tip="Makes the overlay taller and shows the melee coming at you: cells 1-4 are the swings of the current attack round, cell 5 is kick/bash/backstab, cell 6 is extra damage (flurry, rampage, ripostes). A track below predicts the NPC's next round from its measured swing interval. Works alongside weaving and Rogue Mode. Needs the chat log, in every tracking mode.">
+        <label style="grid-column: 1 / -1; white-space: nowrap"><input type="checkbox" id="tankingMode" /> Tanking Mode (Incoming Damage)</label>
       </div>
     </div>
 

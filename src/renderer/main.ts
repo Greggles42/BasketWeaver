@@ -4,7 +4,7 @@
  */
 
 import { setTraceRecording } from './weave-trace'
-import { Config } from '../shared/config'
+import { Config, overlayHeight } from '../shared/config'
 import type { GameEvent, HitRecord } from '../shared/events'
 import type { DebugEntryInput } from '../shared/debug-monitor-types'
 import type { OverlayCore } from './overlay-core'
@@ -52,7 +52,7 @@ const canvas = document.getElementById('overlay') as HTMLCanvasElement
 
 function initCanvasSize() {
   canvas.width  = Config.WINDOW_WIDTH
-  canvas.height = Config.WINDOW_HEIGHT
+  canvas.height = overlayHeight(Config)
 }
 
 initCanvasSize()
@@ -95,6 +95,7 @@ window.electronAPI.onSetTargetPosition((pct: number) => {
 
 window.electronAPI.onResetTrack(() => {
   overlay.resetTrack()
+  overlay.incoming.reset()
 })
 
 // ── Buff sounds — preload wav files ──────────────────────────
@@ -161,7 +162,11 @@ window.electronAPI.onSetVolumes((master, proc, epic, wu, debounceMs) => {
 window.debugAPI.onTraceState((on) => setTraceRecording(on))
 
 // Every plain setting (shared/settings-schema.ts) arrives here — both live changes and the full startup sync.
-window.electronAPI.onConfigPatch((patch) => { Object.assign(Config, patch) })
+window.electronAPI.onConfigPatch((patch) => {
+  Object.assign(Config, patch)
+  // Tanking Mode changes the window height. Setting canvas.height clears it, so only when it differs.
+  if (canvas.height !== overlayHeight(Config)) { initCanvasSize(); overlay.incoming.reset() }
+})
 
 window.electronAPI.onSetPunchInterval((interval) => {
   Config.PUNCH_INTERVAL = interval

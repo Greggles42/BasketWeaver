@@ -137,6 +137,11 @@ export const Config = {
   // that tank is slain (threat may flip to a DPS).
   TANK_DEATH_MONITOR: true,
 
+  // ── Tanking Mode ─────────────────────────────────────────────
+  // Adds a panel below the overlay with the NPC's incoming melee and its swing timer.
+  TANKING_MODE: false,
+  TANK_PANEL_HEIGHT: 72,
+
   // ── Weave key monitor ────────────────────────────────────────
   // Windows Virtual Key code of the key the player uses to initiate a weave
   // (0 = disabled). Matched against uiohook keydown events so the press is
@@ -487,6 +492,20 @@ export const Config = {
     'You are no longer one with the earth\\.',
   ],
 
+  // Evasive / Defensive (Warrior disciplines). Only the player's own use prints
+  // "You assume ..."; everyone else's is "<Name> assumes ...". The ^ anchor also
+  // rejects chat quoting the line. Both share one fade message (as do Aggressive
+  // and Precision), which is fine: only one discipline can be active at a time.
+  EVASIVE_GAINED_PATTERNS: [
+    '^You assume an evasive fighting style\\.',
+  ],
+  DEFENSIVE_GAINED_PATTERNS: [
+    '^You assume a defensive fighting style\\.',
+  ],
+  WARRIOR_STANCE_LOST_PATTERNS: [
+    '^You return to your normal fighting style\\.',
+  ],
+
   // /disc command output (server strings 504 / 393 in eqstr_en.txt). The message
   // reports the shared discipline reuse timer without naming a discipline.
   DISC_TIMER_PATTERNS: [
@@ -494,6 +513,15 @@ export const Config = {
   ],
   DISC_READY_PATTERNS: [
     '^You are ready to use a new discipline now\\.',
+  ],
+
+  // Monk Mend skill (server strings 349-352 in eqstr_en.txt). Success, critical,
+  // worsen and fail all start the reuse timer. "Ability recovery time not yet
+  // met." (used too early) deliberately does not match.
+  MEND_PATTERNS: [
+    '^You (?:magically )?mend your wounds and heal',
+    '^You have worsened your wounds!',
+    '^You have failed to mend your wounds\\.',
   ],
 
   // Character level — used only to compute the real server-side discipline
@@ -545,3 +573,8 @@ export const Config = {
 }
 
 export type ConfigType = typeof Config
+
+/** Overlay window height: the normal overlay plus the Tanking Mode panel when it's on. */
+export function overlayHeight(c: ConfigType): number {
+  return c.WINDOW_HEIGHT + (c.TANKING_MODE ? c.TANK_PANEL_HEIGHT : 0)
+}
