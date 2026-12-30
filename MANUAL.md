@@ -483,7 +483,7 @@ weaving and Rogue Mode, and needs the chat log in every tracking mode.
 | Cell | Shows |
 |---|---|
 | **1–4** | Each swing of the current attack round: damage, or MISS / DODGE / PARRY / BLOCK / RIPOSTE / ABSORB / INVULN |
-| **5 (Special)** | Kick, bash or backstab |
+| **5 (Special)** | Kick, bash or backstab, and spell damage you take (nukes, AoEs) or resist |
 | **6 (Aux)** | Damage outside the normal round, summed: flurry, rampage, the NPC's ripostes of your swings, or a 5th+ swing |
 
 The track below the cells predicts the NPC's next rounds. It lines up with the
@@ -491,8 +491,55 @@ weave track, and says *learning…* until enough rounds have been seen. It relea
 after a slow. The panel follows your target if it is hitting you, otherwise the
 mob that is.
 
+The bar above the cells shows two kinds of alert:
+
+- **CASTING** (purple): your target is casting, so kick, bash or slam to interrupt.
+  It turns green (cyan in High Contrast) with **INTERRUPTED** when the cast is broken. An NPC doesn't swing
+  while casting, but its swing timer keeps running, so a round that comes due during
+  the cast is shown at the earliest moment the cast can end. The log doesn't name the
+  spell; the possible cast times come from the Quarm database. NPCs that only have
+  instant spells don't trigger it.
+- **Debuffs on you**: red for reduced threat (**THREAT -95%**), orange for slowed
+  attacks (**SLOWED 40%**) or a large armor loss (**ARMOR -1500**). "≤" means several
+  spells share the same message, so the number is the worst case. An alert clears when
+  the debuff's fade message appears or its longest duration runs out. If a debuff was
+  cured without a message, press **R** or use Reset Track.
+
+In **Hybrid** and **Zeal Full** the Zeal pipe adds:
+
+- Debuffs read from your real buff list: exact values, the time left, instant removal
+  when cured, and debuffs that never print a message (such as Rage of Ssraeshza).
+- Your live target, so its casts show before you have swung at it.
+- With `/pipespells all` typed in-game (Zeal 1.5.2+), a cast ends exactly when the
+  spell goes off, even if it hits someone else. Without it, that is estimated.
+
+**Hide the Weave Track (Tank Only)** is for a character who tanks without weaving.
+The weave track and the stats below it are replaced by one slim strip with your DPS,
+the target's AC and combat notifications (crits, enrage, tank death, debuff alerts).
+Buff and discipline timers stay in the header, and **Evasive** and **Defensive** count
+down in seconds there. Weave sounds, weave messages and the
+letter grade are off; a fight ends with its DPS instead. Not available together with
+Rogue Mode, which needs the track.
+
 Limits: after a flurry, the NPC's normal off-hand swings also count as Aux (the
 log doesn't separate them), and mobs with identical names are treated as one.
+
+### Character Modes
+
+Settings → Tracking → **Characters** lists the characters found in your log folder.
+Pick a mode for each one and the overlay switches when that character logs in:
+
+| Mode | Shows |
+|---|---|
+| **Default** | Whatever the Tanking and Rogue Mode checkboxes say |
+| **Weave** | The weave track |
+| **Rogue** | The backstab track |
+| **Tank only** | Incoming damage, with the weave track hidden |
+| **Tank + Weave** / **Tank + Rogue** | Incoming damage below the track |
+
+While a character with its own mode is active, the checkboxes and the tray toggles
+change that character's mode; other characters keep theirs. **Ignore** stops the
+overlay from staying on top of the game while that character is logged in.
 
 ### Overlay Styles
 
@@ -691,6 +738,7 @@ the custom field that appears when no preset matches your search.
 |---|---|
 | **Target Position** | Move the hit zone left or right (cosmetic; timing unaffected) |
 | **Opacity** | Overlay transparency (50–100%) |
+| **High Visibility Disciplines** | While a discipline runs (Innerflame, Whirlwind, Stonestance, Evasive, Defensive), its color fills the whole overlay and drains to the left as time runs out, uncovering the normal background. Replaces the thin timer lines. Off by default |
 
 ### Options
 
@@ -732,6 +780,7 @@ Right-click the Basketweaver icon in the system tray to open the menu.
 | **Reset Window Position** | Snap overlay to a safe central position on the primary monitor |
 | **Freeze Window Position** | Lock the overlay window so it cannot be dragged |
 | **Tanking Mode** | Show / hide the incoming damage panel |
+| **Tanking Mode: Hide Weave Track** | Tank only: replace the weave track with a slim notification strip |
 | **Recent Fights** | Last 5 fight results; click any entry to copy full stats to clipboard |
 | **Top Crits** | Your top critical hits this session (mob name, damage, date) |
 | **Top Huge Rounds** | Your top huge-round totals this session (mob name, damage, date) |

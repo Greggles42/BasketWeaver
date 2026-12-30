@@ -2,7 +2,7 @@
  * Settings window renderer logic.
  */
 
-export {}   // marks this file as a module, so the `declare global` augmentation below is valid
+import { CHARACTER_MODES, findCharacter, type CharacterMode, type CharacterModeMap, type ModeFlags } from '../shared/character-modes'
 
 declare global {
   interface Window {
@@ -12,6 +12,7 @@ declare global {
       close(): void
       onCharacterWeaponsLoaded?(cb: (ws: Record<string, unknown>) => void): void
       onCharacterDetected?(cb: (name: string) => void): void
+      onModesChanged?(cb: (state: ModeState) => void): void
       onZealUpdateAvailable?(cb: (info: { installed: string; latest: string }) => void): void
       startWeaveKeyLearn(): void
       cancelWeaveKeyLearn(): void
@@ -316,107 +317,110 @@ function setupDebounceInput(id: string, key: string, currentVal: unknown): void 
   })
 }
 
+interface ModeState { active: string; flags: ModeFlags; characters: CharacterModeMap }
+
 /**
- * Wire up the "Ignored Characters" section: while the active character is on
- * this list, the overlay window will not be kept always-on-top.
- * Detected names come from eqlog_*.txt files in the log directory; the user
- * can also type in a name manually.
+ * "Characters" section: one row per character with its mode and whether the overlay ignores it (is not kept
+ * on top). Names come from the eqlog_*.txt files in the log folder, plus any with saved settings or typed in.
+ * Also keeps the Rogue / Tanking checkboxes in step, as the main process may change them (tray, character switch).
  */
-async function initIgnoredCharacters(initial: string[]): Promise<void> {
-  let ignored = [...initial]
+async function initCharacters(s: Record<string, unknown>): Promise<void> {
+  const listEl  = document.getElementById('charList') as HTMLElement | null
+  const inputEl = document.getElementById('charNameInput') as HTMLInputElement | null
+  if (!listEl) return
+  const list = listEl
+  let modes   = { ...(s.CHARACTER_MODES as CharacterModeMap) }
+  let ignored = [...((s.IGNORED_CHARACTERS as string[]) ?? [])]
+  let active  = (s.ACTIVE_CHARACTER as string) ?? ''
+  const extra: string[] = []
+  const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-  const detectedList = document.getElementById('detectedCharsList') as HTMLElement | null
-  const chipsEl       = document.getElementById('ignoredCharsChips') as HTMLElement | null
-  const inputEl        = document.getElementById('ignoredCharInput') as HTMLInputElement | null
-  const addBtn          = document.getElementById('btnAddIgnoredChar') as HTMLButtonElement | null
+  const detected = await window.settingsAPI.getLogCharacters().catch(() => [] as string[])
 
-  function persist(): void {
-    window.settingsAPI.setSetting('IGNORED_CHARACTERS', ignored)
-  }
-
-  function isIgnored(name: string): boolean {
-    const n = name.trim().toLowerCase()
-    return ignored.some(c => c.trim().toLowerCase() === n)
-  }
-
-  function renderChips(): void {
-    if (!chipsEl) return
-    chipsEl.innerHTML = ''
-    for (const name of ignored) {
-      const chip = document.createElement('span')
-      chip.className = 'ignored-char-chip'
-      chip.textContent = name
-      const rm = document.createElement('button')
-      rm.textContent = '×'
-      rm.className = 'ignored-char-chip-remove'
-      rm.addEventListener('click', () => {
-        ignored = ignored.filter(c => c.toLowerCase() !== name.toLowerCase())
-        persist()
-        renderChips()
-        syncDetectedCheckboxes()
-      })
-      chip.appendChild(rm)
-      chipsEl.appendChild(chip)
+  function render(): void {
+    const names: string[] = []
+    for (const n of [active, ...extra, ...[...detected, ...Object.keys(modes), ...ignored].sort((a, b) => a.localeCompare(b))]) {
+      if (n.trim() && !names.some(x => same(x, n))) names.push(n)
     }
+    // Redrawn after every change, so keep the keyboard focus where it was.
+    const at = [...list.querySelectorAll('select, input')].indexOf(document.activeElement as HTMLElement)
+    list.replaceChildren(...names.map(row))
+    if (at >= 0) list.querySelectorAll<HTMLElement>('select, input')[at]?.focus()
   }
 
-  function syncDetectedCheckboxes(): void {
-    if (!detectedList) return
-    detectedList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(cb => {
-      cb.checked = isIgnored(cb.value)
+  function row(name: string): HTMLElement {
+    const el = document.createElement('div')
+    el.className = 'char-row'
+    const label = document.createElement('span')
+    label.className = 'name'
+    label.textContent = name
+    if (same(name, active)) {
+      el.classList.add('active')
+      const badge = document.createElement('span')
+      badge.className = 'badge'
+      badge.textContent = 'ACTIVE'
+      label.appendChild(badge)
+    }
+
+    const sel = document.createElement('select')
+    sel.dataset.tip = 'Weave: the weave track. Rogue: the backstab track. Tank only: incoming damage, with the weave track hidden. ' +
+      'Tank + Weave / Tank + Rogue: incoming damage below the track. Default: whatever the checkboxes on this tab say.'
+    sel.add(new Option('Default', ''))
+    for (const [id, m] of Object.entries(CHARACTER_MODES)) sel.add(new Option(m.label, id))
+    const key = findCharacter(modes, name)
+    sel.value = key ? modes[key] : ''
+    sel.addEventListener('change', () => {
+      const k = findCharacter(modes, name) ?? name
+      if (sel.value) modes[k] = sel.value as CharacterMode
+      else delete modes[k]
+      window.settingsAPI.setSetting('CHARACTER_MODES', modes)
     })
+
+    const ign = document.createElement('label')
+    ign.dataset.tip = 'While this character is logged in, the overlay is not kept on top of the game window.'
+    const cb = document.createElement('input')
+    cb.type = 'checkbox'
+    cb.checked = ignored.some(c => same(c, name))
+    cb.addEventListener('change', () => {
+      ignored = ignored.filter(c => !same(c, name))
+      if (cb.checked) ignored.push(name)
+      window.settingsAPI.setSetting('IGNORED_CHARACTERS', ignored)
+    })
+    ign.append(cb, ' Ignore')
+    el.append(label, sel, ign)
+    return el
   }
 
-  function addIgnored(name: string): void {
-    const trimmed = name.trim()
-    if (!trimmed || isIgnored(trimmed)) return
-    ignored.push(trimmed)
-    persist()
-    renderChips()
-    syncDetectedCheckboxes()
+  function add(): void {
+    const name = inputEl?.value.trim()
+    if (!inputEl || !name) return
+    inputEl.value = ''
+    extra.unshift(name)
+    render()
   }
+  document.getElementById('btnAddChar')?.addEventListener('click', add)
+  inputEl?.addEventListener('keydown', e => { if (e.key === 'Enter') add() })
 
-  renderChips()
-
-  addBtn?.addEventListener('click', () => {
-    if (!inputEl) return
-    addIgnored(inputEl.value)
-    inputEl.value = ''
-  })
-  inputEl?.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (e.key !== 'Enter') return
-    addIgnored(inputEl.value)
-    inputEl.value = ''
-  })
-
-  if (detectedList) {
-    try {
-      const names = await window.settingsAPI.getLogCharacters()
-      detectedList.innerHTML = ''
-      for (const name of names) {
-        const label = document.createElement('label')
-        const cb = document.createElement('input')
-        cb.type = 'checkbox'
-        cb.value = name
-        cb.checked = isIgnored(name)
-        cb.addEventListener('change', () => {
-          if (cb.checked) addIgnored(name)
-          else {
-            ignored = ignored.filter(c => c.toLowerCase() !== name.toLowerCase())
-            persist()
-            renderChips()
-          }
-        })
-        label.appendChild(cb)
-        label.appendChild(document.createTextNode(' ' + name))
-        detectedList.appendChild(label)
-      }
-      if (names.length === 0) {
-        detectedList.textContent = 'No characters detected yet — select a log file first.'
-      }
-    } catch {
-      detectedList.textContent = 'Could not read log directory.'
+  const boxes: [string, keyof ModeFlags][] =
+    [['rogueModeEnabled', 'ROGUE_MODE_ENABLED'], ['tankingMode', 'TANKING_MODE'], ['tankHideTrack', 'TANK_HIDE_TRACK']]
+  window.settingsAPI.onModesChanged?.(st => {
+    active = st.active
+    modes = { ...st.characters }
+    for (const [id, key] of boxes) {
+      const cb = document.getElementById(id) as HTMLInputElement | null
+      if (cb) cb.checked = st.flags[key]
     }
+    showModeOptions()
+    render()
+  })
+  render()
+}
+
+/** Options that only matter in Rogue / Tanking Mode stay hidden until it is on. */
+function showModeOptions(): void {
+  for (const [id, cls] of [['rogueModeEnabled', '.rogue-opt'], ['tankingMode', '.tank-opt']]) {
+    const on = (document.getElementById(id) as HTMLInputElement | null)?.checked
+    document.querySelectorAll<HTMLElement>(cls).forEach(el => { el.style.display = on ? '' : 'none' })
   }
 }
 
@@ -1072,6 +1076,7 @@ async function init(): Promise<void> {
   setupToggle('offhandCrush',       'OFFHAND_CRUSH_ENABLED', s.OFFHAND_CRUSH_ENABLED as boolean)
   setupToggle('keystrokeGrading',   'KEYSTROKE_GRADING',   s.KEYSTROKE_GRADING  as boolean)
   setupToggle('tankingMode',        'TANKING_MODE',        s.TANKING_MODE as boolean)
+  setupToggle('tankHideTrack',      'TANK_HIDE_TRACK',     s.TANK_HIDE_TRACK as boolean)
   setupToggle('tankDeathMonitor',   'TANK_DEATH_MONITOR',  s.TANK_DEATH_MONITOR as boolean)
 
   // ── Weave key monitor (one key; 0 = off) ────────────────────
@@ -1134,6 +1139,7 @@ async function init(): Promise<void> {
     windowPinnedEl.addEventListener('change', syncClickThroughEnabled)
   }
   setupToggle('showAllCrits',          'SHOW_ALL_CRITS',             s.SHOW_ALL_CRITS             as boolean)
+  setupToggle('highVisDisciplines',    'HIGH_VIS_DISCIPLINES',       s.HIGH_VIS_DISCIPLINES       as boolean)
   setupToggle('positiveAudioInWindow', 'POSITIVE_AUDIO_IN_WINDOW',   s.POSITIVE_AUDIO_IN_WINDOW   as boolean)
   setupToggle('autoDetectLog',         'AUTO_DETECT_LOG',            s.AUTO_DETECT_LOG            as boolean)
   setupToggle('tripleAttackDetection', 'TRIPLE_ATTACK_DETECTION_ENABLED', s.TRIPLE_ATTACK_DETECTION_ENABLED as boolean)
@@ -1156,18 +1162,10 @@ async function init(): Promise<void> {
 
   setupToggle('leaderboardOptOut', 'LEADERBOARD_OPT_OUT', s.LEADERBOARD_OPT_OUT as boolean)
 
-  // ── Ignored characters ────────────────────────────────────────
-  await initIgnoredCharacters((s.IGNORED_CHARACTERS as string[]) ?? [])
-
   // ── Rogue Mode ───────────────────────────────────────────────
   setupToggle('rogueModeEnabled', 'ROGUE_MODE_ENABLED', s.ROGUE_MODE_ENABLED as boolean)
-  {
-    // Rogue-only options stay hidden until Rogue Mode is ticked.
-    const cb = document.getElementById('rogueModeEnabled') as HTMLInputElement | null
-    const apply = (): void => document.querySelectorAll<HTMLElement>('.rogue-opt').forEach(el => { el.style.display = cb?.checked ? '' : 'none' })
-    cb?.addEventListener('change', apply)
-    apply()
-  }
+  showModeOptions()
+  await initCharacters(s)
   setupToggle('rogueMaxHitTrackingEnabled', 'ROGUE_MAX_HIT_TRACKING_ENABLED', s.ROGUE_MAX_HIT_TRACKING_ENABLED as boolean)
   setupToggle('rogueEvadeTrackingEnabled', 'ROGUE_EVADE_TRACKING_ENABLED', s.ROGUE_EVADE_TRACKING_ENABLED as boolean)
   const hastenedStealthGroup = document.getElementById('rogueHastenedStealthRank')

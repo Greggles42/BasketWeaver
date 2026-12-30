@@ -17,7 +17,7 @@ import { type ConfigType } from '../shared/config'
 import { parseHaste, calcInterval, parseAtkRating } from './haste-calc'
 import { debugMonitor } from './debug-monitor'
 import { TankMonitor } from './tank-monitor'
-import { parseIncoming } from './incoming-parse'
+import { parseIncoming, parseTankDebuff } from './incoming-parse'
 
 const PREFIX_RE = /^\[.+?\]\s*/
 const DAMAGE_RE = /for\s+(\d+)\s+point/i
@@ -704,17 +704,23 @@ export class LogReader {
       }
     }
 
-    // ── Tanking Mode — NPC melee aimed at the player. Doesn't return: "but YOU riposte!" and
+    // ── Tanking Mode — NPC melee and spells aimed at the player. Doesn't return: "but YOU riposte!" and
     // "... ripostes!" lines still have to reach the riposte handling below. ──
     if (!this.noGlobal && this.cfg.TANKING_MODE) {
       const inc = parseIncoming(content)
       if (inc?.kind === 'attack') {
         this.emit({ type: EvType.INCOMING_ATTACK, ts: now,
           data: { attacker: inc.attacker, verb: inc.verb, result: inc.result, damage: inc.damage } })
+      } else if (inc?.kind === 'cast') {
+        this.emit({ type: EvType.INCOMING_CAST, ts: now, data: { caster: inc.caster, state: inc.state } })
+      } else if (inc?.kind === 'spell') {
+        this.emit({ type: EvType.INCOMING_SPELL, ts: now, data: { damage: inc.damage } })
       } else if (inc) {
         this.emit({ type: EvType.INCOMING_BURST, ts: now,
           data: { attacker: inc.attacker, kind: inc.burst, victim: inc.victim } })
       }
+      const debuff = parseTankDebuff(content)
+      if (debuff) this.emit({ type: EvType.TANK_DEBUFF, ts: now, data: { ...debuff } })
     }
 
     // ── Zone transitions — tracked in every mode so ambiguous same-name

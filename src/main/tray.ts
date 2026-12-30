@@ -8,6 +8,7 @@ import * as path from 'path'
 import { IPC, type HitRecord } from '../shared/events'
 import { Config } from '../shared/config'
 import { overlayFlags } from '../shared/flags'
+import type { ModeFlags } from '../shared/character-modes'
 
 
 let recentFights: { label: string, full: string }[] = []
@@ -23,7 +24,7 @@ export function updateTopRecords(crits: HitRecord[], hugeRounds: HitRecord[]): v
   topHugeRounds = hugeRounds
 }
 
-export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () => void = () => {}, onSelectLog: () => void = () => {}, onResetPosition: () => void = () => {}, onOpenSettings: () => void = () => {}, onOpenLeaderboard: () => void = () => {}, onSetTankingMode: (on: boolean) => void = () => {}): Tray {
+export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () => void = () => {}, onSelectLog: () => void = () => {}, onResetPosition: () => void = () => {}, onOpenSettings: () => void = () => {}, onOpenLeaderboard: () => void = () => {}, onSetModes: (patch: Partial<ModeFlags>) => void = () => {}): Tray {
   // Create a simple 16×16 canvas-based tray icon
   const icon = buildTrayIcon()
   const tray = new Tray(icon)
@@ -120,17 +121,20 @@ export function createTray(win: BrowserWindow, onQuit: () => void, onSave: () =>
         label:   'Rogue Mode (Backstab Tracking) [Alpha]',
         type:    'checkbox',
         checked: Config.ROGUE_MODE_ENABLED,
-        click:   () => {
-          Config.ROGUE_MODE_ENABLED = !Config.ROGUE_MODE_ENABLED
-          win.webContents.send(IPC.APPLY_FLAGS, overlayFlags(Config))
-          onSave()
-        },
+        click:   () => onSetModes({ ROGUE_MODE_ENABLED: !Config.ROGUE_MODE_ENABLED }),
       },
       {
         label:   'Tanking Mode (Incoming Damage)',
         type:    'checkbox',
         checked: Config.TANKING_MODE,
-        click:   () => onSetTankingMode(!Config.TANKING_MODE),
+        click:   () => onSetModes({ TANKING_MODE: !Config.TANKING_MODE }),
+      },
+      {
+        label:   'Tanking Mode: Hide Weave Track',
+        type:    'checkbox',
+        enabled: Config.TANKING_MODE,
+        checked: Config.TANK_HIDE_TRACK,
+        click:   () => onSetModes({ TANK_HIDE_TRACK: !Config.TANK_HIDE_TRACK }),
       },
       {
         label: 'Recent Fights',

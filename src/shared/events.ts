@@ -36,6 +36,12 @@ export enum EvType {
   TANK_DIED          = 'TANK_DIED',          // data: { tankName: string, killer: string } — the chain-healed tank was slain
   INCOMING_ATTACK    = 'INCOMING_ATTACK',    // data: { attacker, verb, result: 'hit'|'miss'|'dodge'|'parry'|'block'|'riposte'|'absorb'|'invulnerable', damage } — NPC melee aimed at you (Tanking Mode only)
   INCOMING_BURST     = 'INCOMING_BURST',     // data: { attacker, kind: 'flurry'|'rampage'|'riposte', victim? } — the attacks that follow aren't part of its normal round (Tanking Mode only)
+  INCOMING_CAST      = 'INCOMING_CAST',      // data: { caster, state: 'begin'|'interrupted' } — anyone nearby, players included (Tanking Mode only)
+  INCOMING_SPELL     = 'INCOMING_SPELL',     // data: { damage } — a spell hit you; 0 = resisted. The log doesn't say who cast it (Tanking Mode only)
+  TANK_DEBUFF        = 'TANK_DEBUFF',        // data: { landed: TankDebuff } | { faded: TankDebuff[] } — threat / attack speed / armor debuff on you (Tanking Mode only)
+  TANK_BUFFS         = 'TANK_BUFFS',         // data: { buffs: { name, ticks }[] | null } — harmful spells in the player's buff list, from the Zeal pipe; null = no pipe data (Tanking Mode only)
+  TANK_TARGET        = 'TANK_TARGET',        // data: { name: string | null } — live NPC target from the Zeal pipe, '' = none, null = no pipe data (Tanking Mode only)
+  TANK_SPELL_LANDED  = 'TANK_SPELL_LANDED',  // data: { caster } — a cast finished, from the Zeal pipe with /pipespells on (Tanking Mode only)
   MEND_USED          = 'MEND_USED',          // data: {} — Monk Mend used (success, critical, worsen or fail all start the reuse timer)
   EVADE_USED         ='EVADE_USED',        // data: { kind: 'hide'|'evade', success: boolean } — Rogue Hide or in-combat Evade triggered (success or fail), reuse timer starts either way
   DISC_TIMER         = 'DISC_TIMER',         // data: { remainingSec: number } — from the /disc command ("You can use a new discipline in X minutes Y seconds." / "You are ready to use a new discipline now." => 0); the message never names a discipline
@@ -72,6 +78,7 @@ export const IPC = {
   CAPTURE_MOUSE:          'capture-mouse',             // renderer → main: stop ignoring mouse events
   RELEASE_MOUSE:          'release-mouse',             // renderer → main: resume ignoring mouse events (pass-through)
   OPEN_SETTINGS:          'open-settings',
+  MODES_CHANGED:          'modes-changed',      // main → settings: { active, flags, characters } — toggles / active character changed elsewhere
   SETTINGS_GET:           'settings-get',
   SETTINGS_SET:           'settings-set',
   SET_VOLUMES:            'set-volumes',

@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld('settingsAPI', {
     ipcRenderer.on('character-detected', (_e, name) => cb(name))
   },
 
+  onModesChanged: (cb: (state: unknown) => void): void => {
+    ipcRenderer.on('modes-changed', (_e, state) => cb(state))
+  },
+
   onZealUpdateAvailable: (cb: (info: { installed: string; latest: string }) => void): void => {
     ipcRenderer.on('zeal-update-available', (_e, info) => cb(info))
   },

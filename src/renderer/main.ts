@@ -95,7 +95,7 @@ window.electronAPI.onSetTargetPosition((pct: number) => {
 
 window.electronAPI.onResetTrack(() => {
   overlay.resetTrack()
-  overlay.incoming.reset()
+  overlay.incoming.reset(); overlay.incoming.clearDebuffs()
 })
 
 // ── Buff sounds — preload wav files ──────────────────────────
@@ -164,8 +164,8 @@ window.debugAPI.onTraceState((on) => setTraceRecording(on))
 // Every plain setting (shared/settings-schema.ts) arrives here — both live changes and the full startup sync.
 window.electronAPI.onConfigPatch((patch) => {
   Object.assign(Config, patch)
-  // Tanking Mode changes the window height. Setting canvas.height clears it, so only when it differs.
-  if (canvas.height !== overlayHeight(Config)) { initCanvasSize(); overlay.incoming.reset() }
+  // Tanking Mode and its hide-track option change the window height. Setting canvas.height clears it, so only when it differs.
+  if (canvas.height !== overlayHeight(Config)) { initCanvasSize(); overlay.onLayoutChanged() }
 })
 
 window.electronAPI.onSetPunchInterval((interval) => {

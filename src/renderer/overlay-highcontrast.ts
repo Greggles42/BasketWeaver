@@ -13,9 +13,10 @@
  */
 
 import { lookupMobAc } from '../shared/mob-ac'
-import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown } from '../shared/discipline-timers'
+import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown, formatSeconds } from '../shared/discipline-timers'
 import { EVADE_STRIP_H, now, Banner, GradeScreen, RogueSummaryScreen, rgbaHex } from './overlay-anim'
 import { OverlayCore, type BannerKind, type BannerArgs } from './overlay-core'
+import type { TankPalette } from './tank-panel'
 
 // HC palette
 const HC = {
@@ -43,6 +44,20 @@ const HC = {
   clipWash:  'rgba(255,40,40,',
   clipChip:  'rgba(255,40,40,',
 }
+
+/** Tanking Mode panel in the same colours: orange = swings / damage, cyan = good, backstab red = threat. */
+const TANK: TankPalette = {
+  bg: HC.bg, track: '#000000', divider: '#555555', text: HC.text, dim: '#b0b0b0', hitLine: HC.hitZone,
+  font: '"Archivo", sans-serif', numFont: '"Archivo", sans-serif', bannerFont: '"Archivo", sans-serif',
+  hit: 'rgba(255,81,0,', hitStroke: 'rgba(255,120,0,', swing: HC.swingBar,
+  cast: 'rgba(168,85,247,', castStroke: 'rgba(216,180,254,',
+  good: HC.weaveFill, goodStroke: HC.weaveStrk,
+  threat: HC.backstabFill, threatStroke: HC.backstabStroke,
+  warn: HC.swingBar, warnStroke: 'rgba(255,238,0,',
+  results: { miss: '#b0b0b0', dodge: HC.evadeText, parry: '#8fa8ff', block: '#5aeb96', riposte: HC.accent, magic: '#d8b4fe' },
+}
+
+const SUMMARY_COL2 = 240  // second column of the end-of-fight screens
 
 export class HighContrastOverlay extends OverlayCore {
   constructor(canvas: HTMLCanvasElement) {
@@ -195,12 +210,15 @@ export class HighContrastOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.clearRect(0,0,w,this.canvas.height)
-    ctx.fillStyle = HC.bg; ctx.fillRect(0,0,w,h)
+    this.updateDisc()
+    ctx.fillStyle = HC.bg; ctx.fillRect(0,0,w,this.tankOnly ? this.canvas.height : h)
+    this.drawDiscFill(0, h)
 
     // Top accent rule
     ctx.fillStyle = HC.accent; ctx.fillRect(0, 0, w, 2)
 
     this.drawHeader()
+    if (this.tankOnly) { this.drawStatusStrip(30, TANK); this.drawIncoming(TANK); return }
     if (this.cfg.ROGUE_MODE_ENABLED) {
       this.drawRogueTrack()
       if (this.cfg.ROGUE_EVADE_TRACKING_ENABLED) this.drawEvadeStrip()
@@ -223,8 +241,7 @@ export class HighContrastOverlay extends OverlayCore {
 
     // Bottom accent rule
     ctx.fillStyle = HC.accent; ctx.fillRect(0, h - 2, w, 2)
-    this.drawIncoming({ bg: HC.bg, track: '#000000', divider: '#555555', text: HC.text, dim: '#b0b0b0',
-      hitLine: HC.hitZone, font: '"Archivo", sans-serif' })
+    this.drawIncoming(TANK)
   }
 
   private drawNoLogNotice(): void {
@@ -351,6 +368,26 @@ export class HighContrastOverlay extends OverlayCore {
     return buffX + lw + 4
   }
 
+  /** Header chip for a running Evasive / Defensive. They last three minutes, so it also counts down the
+   *  seconds in larger type. The name is shortened when the header is short of room. */
+  private drawStanceChip(ctx: CanvasRenderingContext2D, buffX: number, name: string, color: string, until: number): number {
+    const left = until - now()
+    if (left <= 0) return buffX
+    const secs = formatSeconds(left)
+    const nameFont = '800 9px "Archivo", sans-serif', secsFont = '800 14px "Archivo", sans-serif'
+    ctx.font = secsFont
+    const sw = ctx.measureText('000s').width      // fixed, so the chips after it don't shift as it counts
+    ctx.font = nameFont
+    if (buffX + ctx.measureText(name).width + sw + 14 > this.canvas.width - 114) name = name.slice(0, 3)
+    const nw = ctx.measureText(name).width, bw = nw + sw + 14
+    ctx.fillStyle = color; ctx.fillRect(buffX, 8, bw, 16)
+    ctx.fillStyle = '#000'
+    ctx.fillText(name, buffX + 5, 20)
+    ctx.font = secsFont
+    ctx.fillText(secs, buffX + nw + 9, 21)
+    return buffX + bw + 4
+  }
+
   private drawHeader(): void {
     const ctx = this.ctx
     const w = this.canvas.width
@@ -360,7 +397,10 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.font = '800 15px "Archivo Narrow", "Archivo", sans-serif'
     ctx.fillStyle = HC.text
     let nx = 10
+    // A very long name is cut short while the Evasive / Defensive countdown needs the space
+    const nameEnd = Math.max(this.evasiveUntil, this.defensiveUntil) > now() ? w - 215 : w
     for (const ch of (this.charName || '—').toUpperCase()) {
+      if (nx > nameEnd) break
       ctx.fillText(ch, nx, 20)
       nx += ctx.measureText(ch).width + 1.5
     }
@@ -393,6 +433,9 @@ export class HighContrastOverlay extends OverlayCore {
 
     // Buff indicators (Avatar, Savagery)
     let buffX = afterPhaseX
+    // First, so other chips can't push the countdown off its spot
+    buffX = this.drawStanceChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil)
+    buffX = this.drawStanceChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil)
     ctx.font = '800 9px "Archivo", sans-serif'
     if (this.avatarActive) {
       ctx.fillStyle = '#a855f7'
@@ -416,8 +459,6 @@ export class HighContrastOverlay extends OverlayCore {
     buffX = this.drawDisciplineChip(ctx, buffX, 'INNERFLAME', DISCIPLINE_COLORS.innerflame, this.innerflameUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'WHIRLWIND',  DISCIPLINE_COLORS.whirlwind, this.whirlwindUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'STONESTANCE', DISCIPLINE_COLORS.stonestance, this.stonestanceUntil, 0)
-    buffX = this.drawDisciplineChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil, 0)
-    buffX = this.drawDisciplineChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil, 0)
     // One shared cooldown chip, shown once no discipline's active window is running.
     if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil, this.evasiveUntil, this.defensiveUntil)) {
       buffX = this.drawDisciplineChip(ctx, buffX, 'DISC', '#94a3b8', 0, this.discReadyAt)
@@ -428,11 +469,13 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.font = '800 15px "Archivo", sans-serif'
     ctx.fillStyle = HC.text
     ctx.textAlign = 'right'
-    ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 60, 20)
-    ctx.fillStyle = this.hasteCalibrated ? '#ff9f44' : HC.accent
+    // Gives way when the chips need the room
+    if (buffX < w - 108) ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 60, 20)
+    ctx.fillStyle = this.hasteCalibrated && !this.disc ? '#ff9f44' : HC.accent
     ctx.fillText(`${this.cfg.HASTE_PCT.toFixed(0)}%`, w - 10, 20)
     ctx.textAlign = 'left'
 
+    if (this.disc) return
     this.drawInnerflameBar(27, 3)
     this.drawWarriorStanceBar(27, 3)
     this.drawWhirlwindBar(24, 3)
@@ -564,6 +607,7 @@ export class HighContrastOverlay extends OverlayCore {
         const [sx]      = this.projectAt(swingTime, t)
         if (sx > w) break
         if (sx < -10) continue
+        this.discPlate(sx - 3, hy + 2, 7, hh - 4, 0.6)
         ctx.fillStyle = `${HC.swingBar}0.85)`
         ctx.fillRect(sx - 2, hy + 2, 5, hh - 4)
         const [sfx] = this.projectAt(safeEnd, t)
@@ -571,6 +615,7 @@ export class HighContrastOverlay extends OverlayCore {
           const gw = Math.max(3, sfx - sx)
           let fade = 1
           if (k === 0) fade = this.weaveBoxFade(swingTime, t)
+          this.discPlate(sx, hy + 6, gw, hh - 12, fade)
           ctx.fillStyle   = `${HC.weaveFill}${0.85 * fade})`
           ctx.fillRect(sx, hy + 6, gw, hh - 12)
           ctx.strokeStyle = `${HC.weaveStrk}${1.0 * fade})`
@@ -599,6 +644,7 @@ export class HighContrastOverlay extends OverlayCore {
       if (sx > w) break
       if (sx < -10) continue
 
+      this.discPlate(sx - 3, hy + 2, 7, hh - 4, 0.6)
       ctx.fillStyle = `${HC.swingBar}0.85)`
       ctx.fillRect(sx - 2, hy + 2, 5, hh - 4)
 
@@ -625,6 +671,7 @@ export class HighContrastOverlay extends OverlayCore {
           const greenW = Math.max(3, sfx - wx)
           let fade = 1
           if (!isAnticipated) fade = this.weaveBoxFade(swingTime, t)
+          this.discPlate(wx, hy + 6, greenW, hh - 12, fade)
           ctx.fillStyle   = `${HC.weaveFill}${0.85 * fade})`
           ctx.fillRect(wx, hy + 6, greenW, hh - 12)
           ctx.strokeStyle = `${HC.weaveStrk}${1.0 * fade})`
@@ -637,6 +684,7 @@ export class HighContrastOverlay extends OverlayCore {
         if (orderSet && wndx > tzx) {
           const clampedSfx = Math.max(sfx, tzx)
           const discW = Math.max(2, wndx - clampedSfx)
+          this.discPlate(clampedSfx, hy + 6, discW, hh - 12, 0.45)
           ctx.fillStyle   = 'rgba(200,40,20,0.30)'
           ctx.fillRect(clampedSfx, hy + 6, discW, hh - 12)
           ctx.strokeStyle = 'rgba(255,60,40,0.60)'
@@ -787,10 +835,13 @@ export class HighContrastOverlay extends OverlayCore {
     const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.textBaseline = 'alphabetic'
 
-    this.drawInnerflameBar(h - 30, 3)
-    this.drawWarriorStanceBar(h - 30, 3)
-    this.drawWhirlwindBar(h - 33, 3)
-    this.drawStonestanceBar(h - 36, 3)
+    if (!this.disc) {
+      this.drawInnerflameBar(h - 30, 3)
+      this.drawWarriorStanceBar(h - 30, 3)
+      this.drawWhirlwindBar(h - 33, 3)
+      this.drawStonestanceBar(h - 36, 3)
+    }
+    const label = this.disc ? HC.text : HC.textDim
 
     // Left/center-aligned trio across the footer; 4th stat anchored right.
     ctx.textAlign = 'left'
@@ -799,7 +850,7 @@ export class HighContrastOverlay extends OverlayCore {
 
     // Left stat — WEAVES, or BACKSTABS in Rogue Mode
     ctx.font = '600 9px "Archivo", sans-serif'
-    ctx.fillStyle = HC.textDim
+    ctx.fillStyle = label
     ctx.fillText(rogue ? 'BACKSTABS' : 'WEAVES', 10, h - 18)
     ctx.font = '800 15px "Archivo", sans-serif'
     ctx.fillStyle = HC.text
@@ -814,7 +865,7 @@ export class HighContrastOverlay extends OverlayCore {
     const targetAc = lookupMobAc(this.currentTarget)
     const acVal = targetAc === 'ambiguous' ? '--*' : targetAc !== undefined ? `${targetAc}` : '--'
     ctx.font = '600 9px "Archivo", sans-serif'
-    ctx.fillStyle = HC.textDim
+    ctx.fillStyle = label
     ctx.fillText('AC', w * (5 / 16), h - 18)
     ctx.font = '800 15px "Archivo", sans-serif'
     ctx.fillStyle = HC.text
@@ -822,7 +873,7 @@ export class HighContrastOverlay extends OverlayCore {
 
     // NET DPS
     ctx.font = '600 9px "Archivo", sans-serif'
-    ctx.fillStyle = HC.textDim
+    ctx.fillStyle = label
     ctx.fillText('NET DPS', w * (9 / 16), h - 18)
     ctx.font = '800 15px "Archivo", sans-serif'
     ctx.fillStyle = HC.text
@@ -830,10 +881,10 @@ export class HighContrastOverlay extends OverlayCore {
 
     // Right stat — WEAVE DPS, or BACKSTAB DPS in Rogue Mode
     ctx.font = '600 9px "Archivo", sans-serif'
-    ctx.fillStyle = HC.textDim
+    ctx.fillStyle = label
     ctx.fillText(rogue ? 'BACKSTAB' : 'WEAVE', w * (7 / 8), h - 18)
     ctx.font = '800 15px "Archivo", sans-serif'
-    ctx.fillStyle = rogue ? HC.hitZone : HC.weaveDps
+    ctx.fillStyle = rogue ? HC.hitZone : this.disc ? HC.text : HC.weaveDps
     ctx.fillText(rogue ? `${this.dpsDisplayFist}` : `+${this.dpsDisplayFist}`, w * (7 / 8), h - 5)
     ctx.textAlign = 'left'
   }
@@ -876,7 +927,13 @@ export class HighContrastOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width
     let y = this.highwayY + 14
+    const rogue = this.cfg.ROGUE_MODE_ENABLED
+    if (rogue) {
+      this.drawRogueNotices()
+      if (this.cfg.ROGUE_EVADE_TRACKING_ENABLED) y += EVADE_STRIP_H
+    }
     for (const b of this.banners) {
+      if (rogue && !b.large) continue
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.font = b.large ? '800 22px "Archivo", sans-serif' : '800 11px "Archivo", sans-serif'
       ctx.fillStyle = this.rgba(b.color, b.alpha)
@@ -967,14 +1024,30 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.textBaseline = 'middle'
     ctx.font = ready ? '800 14px "Archivo Narrow", "Archivo", sans-serif' : '800 16px "Archivo Narrow", "Archivo", sans-serif'
     ctx.fillStyle = ready ? HC.hitZone : HC.text
-    ctx.fillText(label, w / 2, hy + 12 + topOffset)
-
-    if (bs.isReadyButNotSwapped) {
-      ctx.font = '700 9px "Archivo", sans-serif'
-      ctx.fillStyle = HC.accent
-      ctx.fillText('SWAP TO BACKSTAB WEAPON', w / 2, hy + hh - 10)
+    // With the evade strip there is only one line left, shared with the messages (drawRogueNotices).
+    const labelW = ctx.measureText(label).width
+    this.rogueLabelEnd = this.rogueTextX + labelW
+    if (topOffset) {
+      ctx.textAlign = 'left'
+      ctx.fillStyle = HC.bg; ctx.fillRect(this.rogueTextX - 3, hy + 4 + topOffset, labelW + 6, 16)
+      ctx.fillStyle = ready ? HC.hitZone : HC.text
     }
+    ctx.fillText(label, topOffset ? this.rogueTextX : w / 2, hy + 12 + topOffset)
     ctx.textAlign = 'left'
+  }
+
+  private rogueLabelEnd = 0
+
+  /** Messages right of the countdown when the evade strip takes the first line, otherwise below it. */
+  private drawRogueNotices(): void {
+    const w = this.canvas.width, hy = this.highwayY, font = '"Archivo Narrow", "Archivo", sans-serif'
+    if (this.cfg.ROGUE_EVADE_TRACKING_ENABLED) {
+      this.drawNoticeRow([...this.rogueNotices(false), ...this.rogueNotices(true)],
+        this.rogueLabelEnd + 14, w - 10, hy + 12 + EVADE_STRIP_H, 13, font, HC.bg)
+      return
+    }
+    this.drawNoticeRow(this.rogueNotices(true), w / 2 + 60, w - 10, hy + 12, 15, font, HC.bg)
+    this.drawNoticeRow(this.rogueNotices(false), this.rogueTextX, w - 10, hy + this.highwayH - 10, 13, font, HC.bg)
   }
 
   /** Evade/Hide cooldown strip — pinned to the top of the Rogue Mode highway,
@@ -1036,25 +1109,25 @@ export class HighContrastOverlay extends OverlayCore {
     const a = rs.alpha
     if (a <= 0) return
     const r = rs.result
-    ctx.fillStyle = `rgba(0,0,0,${0.95 * a})`; ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = `rgba(0,0,0,${a})`; ctx.fillRect(0, 0, w, h)
 
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
     ctx.font = '700 10px "Archivo", sans-serif'
     ctx.fillStyle = this.rgba(HC.textDim, a)
-    ctx.fillText((r.mobName || 'FIGHT COMPLETE').toUpperCase(), 16, h / 2 - 26)
+    ctx.fillText((r.mobName || 'FIGHT COMPLETE').toUpperCase(), 16, h / 2 - 28, w - 32)
 
     ctx.font = '800 18px "Archivo Narrow", "Archivo", sans-serif'
     ctx.fillStyle = this.rgba(HC.text, a)
-    ctx.fillText(`NET ${Math.round(r.netDps)} DPS`, 16, h / 2 - 4)
+    ctx.fillText(`NET ${Math.round(r.netDps)} DPS`, 16, h / 2)
 
     ctx.font = '800 15px "Archivo Narrow", "Archivo", sans-serif'
     ctx.fillStyle = this.rgba(HC.hitZone, a)
-    ctx.fillText(`BACKSTAB ${Math.round(r.backstabDps)} DPS`, 16, h / 2 + 16)
+    ctx.fillText(`BACKSTAB ${Math.round(r.backstabDps)} DPS`, 16, h / 2 + 24)
 
     ctx.font = '600 9px "Archivo", sans-serif'
     ctx.fillStyle = this.rgba(HC.textDim, a)
-    ctx.fillText(`${r.hits} BACKSTABS LANDED`, 16, h / 2 + 34)
-    ctx.fillText(`BEST 1S BURST: ${Math.round(r.bestOneSecondDamage).toLocaleString()} DMG`, 16, h / 2 + 48)
+    ctx.fillText(`${r.hits} BACKSTABS LANDED`, SUMMARY_COL2, h / 2)
+    ctx.fillText(`1S BURST: ${Math.round(r.bestOneSecondDamage).toLocaleString()}`, SUMMARY_COL2, h / 2 + 24)
   }
 
   private drawGradeScreen(gs: GradeScreen): void {
@@ -1063,7 +1136,7 @@ export class HighContrastOverlay extends OverlayCore {
     const a = gs.alpha
     if (a <= 0) return
     const g = gs.result
-    ctx.fillStyle = `rgba(0,0,0,${0.95 * a})`; ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = `rgba(0,0,0,${a})`; ctx.fillRect(0, 0, w, h)
 
     const colors: Record<string,string> = { S:'#ffd700', A:'#78ff78', B:'#50b4ff', C:'#ffc850', D:'#c87850', F:'#b43c3c' }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
@@ -1083,28 +1156,30 @@ export class HighContrastOverlay extends OverlayCore {
     ctx.fillStyle = this.rgba(HC.weaveDps, a)
     ctx.fillText(`+${Math.round(g.addedDps)} FROM WEAVING`, 96, h / 2 + rowH)
 
-    const col2 = 270
     ctx.fillStyle = this.rgba(HC.textDim, a)
     ctx.font = '600 10px "Archivo", sans-serif'
     const r = (g as any).avgReactionMs
-    ctx.fillText(`${r != null ? Math.round(r) : '—'}MS REACT`, col2, h / 2 - rowH / 2)
-    ctx.fillText(`1S BURST: ${Math.round((g as any).bestOneSecondDamage ?? 0).toLocaleString()}`, col2, h / 2 + rowH / 2)
+    ctx.fillText(`${r != null ? Math.round(r) : '—'}MS REACT`, SUMMARY_COL2, h / 2)
+    ctx.fillText(`1S BURST: ${Math.round((g as any).bestOneSecondDamage ?? 0).toLocaleString()}`, SUMMARY_COL2, h / 2 + rowH)
 
-    ctx.font = '600 9px "Archivo", sans-serif'
-    ctx.fillStyle = this.rgba(HC.accent, a)
     ctx.textAlign = 'right'
-    ctx.fillText('[ V ] COPY  ·  [ SPACE ] DISMISS', w - 10, h - 10)
-
+    let copied = false
     if (this.copyFlash) {
       const age = now() - this.copyFlash.born
       const flashAlpha = age < 1400 ? 1 - Math.max(0, (age - 900) / 500) : 0
       if (flashAlpha > 0) {
+        copied = true
         ctx.font = '700 10px "Archivo", sans-serif'
         ctx.fillStyle = this.rgba(this.copyFlash.color, a * flashAlpha)
-        ctx.fillText(this.copyFlash.text, w - 10, h - 26)
+        ctx.fillText(this.copyFlash.text, w - 10, h - 10)
       } else {
         this.copyFlash = null
       }
+    }
+    if (!copied) {
+      ctx.font = '600 9px "Archivo", sans-serif'
+      ctx.fillStyle = this.rgba(HC.accent, a)
+      ctx.fillText('[ V ] COPY  ·  [ SPACE ] DISMISS', w - 10, h - 10)
     }
     ctx.textAlign = 'left'
   }

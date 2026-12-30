@@ -13,10 +13,11 @@
  *   overlay.toggleOrientation() / toggleHighContrast() / etc.
  */
 
-import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown } from '../shared/discipline-timers'
+import { DISCIPLINE_COLORS, MEND_COLOR, WARRIOR_STANCE_MS, formatCooldown, formatSeconds } from '../shared/discipline-timers'
 import { lookupMobAc } from '../shared/mob-ac'
 import { EVADE_STRIP_H, now, GradeScreen, RogueSummaryScreen, rgbaHex } from './overlay-anim'
 import { OverlayCore } from './overlay-core'
+import type { TankPalette } from './tank-panel'
 
 const HEADER_H = 24
 const FOOTER_H = 24
@@ -49,6 +50,20 @@ const PAL = {
   clipWash:     'rgba(255,60,60,',
   centerLine:   '#232a55',
 }
+
+/** Tanking Mode panel in the same colours: orange = swings / damage, green = good, backstab red = threat. */
+const TANK: TankPalette = {
+  bg: PAL.bg, track: PAL.highway, divider: PAL.divider, text: PAL.text, dim: PAL.textDim, hitLine: PAL.hitZone,
+  font: '"JetBrains Mono", monospace', numFont: '"Space Grotesk", sans-serif', bannerFont: '"Inter", sans-serif',
+  hit: 'rgba(255,125,59,', hitStroke: 'rgba(255,157,59,', swing: PAL.swingBar,
+  cast: 'rgba(168,85,247,', castStroke: 'rgba(192,132,252,',
+  good: PAL.weaveFill, goodStroke: PAL.weaveStroke,
+  threat: PAL.backstabFill, threatStroke: PAL.backstabStroke,
+  warn: PAL.swingBar, warnStroke: 'rgba(255,200,68,',
+  results: { miss: PAL.textDim, dodge: PAL.evadeText, parry: '#8fa8ff', block: '#5aeb96', riposte: PAL.hitZone, magic: '#c084fc' },
+}
+
+const SUMMARY_COL2 = 240  // second column of the end-of-fight screens
 
 interface Particle { x:number; y:number; vx:number; vy:number; life:number; ttl:number; size:number }
 
@@ -183,10 +198,12 @@ export class RefinedOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.clearRect(0,0,w,this.canvas.height)
+    this.updateDisc()
 
     // Backgrounds
-    ctx.fillStyle = PAL.bg; ctx.fillRect(0,0,w,h)
+    ctx.fillStyle = PAL.bg; ctx.fillRect(0,0,w,this.tankOnly ? this.canvas.height : h)
     this.drawHeader()
+    if (this.tankOnly) { this.drawStatusStrip(HEADER_H, TANK); this.drawIncoming(TANK); return }
     this.drawFooter()
     if (this.cfg.ROGUE_MODE_ENABLED) {
       this.drawRogueTrack()
@@ -207,8 +224,7 @@ export class RefinedOverlay extends OverlayCore {
     this.drawBanners()
     if (this.gradeScreen) this.drawGradeScreen(this.gradeScreen)
     if (this.rogueSummaryScreen) this.drawRogueSummaryScreen(this.rogueSummaryScreen)
-    this.drawIncoming({ bg: PAL.bg, track: PAL.highway, divider: PAL.divider, text: PAL.text, dim: PAL.textDim,
-      hitLine: PAL.hitZone, font: '"JetBrains Mono", monospace' })
+    this.drawIncoming(TANK)
   }
 
   private drawNoLogNotice(): void {
@@ -277,6 +293,7 @@ export class RefinedOverlay extends OverlayCore {
     const w = this.canvas.width
     const hy = this.highwayY, hh = this.highwayH
     ctx.fillStyle = PAL.highway; ctx.fillRect(0, hy, w, hh)
+    this.drawDiscFill(hy, hh)
 
     // Subtle vertical scan grid
     ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1
@@ -305,11 +322,42 @@ export class RefinedOverlay extends OverlayCore {
       return buffX
     }
     const bw = ctx.measureText(label).width + 10
+    this.chipPlate(buffX, bw)
     ctx.fillStyle = this.rgba(color, alpha)
     this.roundRect(buffX, 5, bw, 14, 7); ctx.fill()
     ctx.fillStyle = alpha < 0.22 ? this.rgba(color, 0.65) : color
     ctx.fillText(label, buffX + 5, 12)
     return buffX + bw + 4
+  }
+
+  /** Header chip for a running Evasive / Defensive. They last three minutes, so it also counts down the
+   *  seconds in larger type. The name is shortened when the header is short of room. */
+  private drawStanceChip(ctx: CanvasRenderingContext2D, buffX: number, name: string, color: string, until: number): number {
+    const left = until - now()
+    if (left <= 0) return buffX
+    const secs = formatSeconds(left)
+    const nameFont = '600 9px "JetBrains Mono", monospace', secsFont = '700 12px "JetBrains Mono", monospace'
+    ctx.font = secsFont
+    const sw = ctx.measureText('000s').width      // fixed, so the chips after it don't shift as it counts
+    ctx.font = nameFont
+    if (buffX + ctx.measureText(name).width + sw + 14 > this.canvas.width - 110) name = name.slice(0, 3)
+    const nw = ctx.measureText(name).width, bw = nw + sw + 14
+    this.chipPlate(buffX, bw)
+    ctx.fillStyle = this.rgba(color, 0.22)
+    this.roundRect(buffX, 5, bw, 14, 7); ctx.fill()
+    ctx.fillStyle = color
+    ctx.fillText(name, buffX + 5, 12)
+    ctx.font = secsFont; ctx.fillStyle = '#ffffff'
+    ctx.fillText(secs, buffX + nw + 9, 12)
+    ctx.font = nameFont
+    return buffX + bw + 4
+  }
+
+  /** Dark backing that keeps a header chip readable on the High Visibility Disciplines fill. */
+  private chipPlate(x: number, w: number): void {
+    if (!this.disc) return
+    this.ctx.fillStyle = PAL.bg
+    this.roundRect(x, 5, w, 14, 7); this.ctx.fill()
   }
 
   private drawInnerflameBar(y: number, h: number): void {
@@ -357,11 +405,14 @@ export class RefinedOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width
     ctx.fillStyle = PAL.headerFooter; ctx.fillRect(0, 0, w, HEADER_H)
+    this.drawDiscFill(0, HEADER_H)
     ctx.fillStyle = PAL.divider;      ctx.fillRect(0, HEADER_H - 1, w, 1)
-    this.drawInnerflameBar(HEADER_H - 2, 2)
-    this.drawWarriorStanceBar(HEADER_H - 2, 2)
-    this.drawWhirlwindBar(HEADER_H - 4, 2)
-    this.drawStonestanceBar(HEADER_H - 6, 2)
+    if (!this.disc) {
+      this.drawInnerflameBar(HEADER_H - 2, 2)
+      this.drawWarriorStanceBar(HEADER_H - 2, 2)
+      this.drawWhirlwindBar(HEADER_H - 4, 2)
+      this.drawStonestanceBar(HEADER_H - 6, 2)
+    }
 
     ctx.font = '600 12px "Inter", sans-serif'
     ctx.textBaseline = 'middle'
@@ -373,13 +424,14 @@ export class RefinedOverlay extends OverlayCore {
     const pillX = Math.max(58, Math.ceil(nameW) + 18)
 
     const phase = this.inCombat
-      ? (this.fistOnlyMode ? 'WAITING' : 'COMBAT')
+      ? (this.fistOnlyMode && !this.tankOnly ? 'WAITING' : 'COMBAT')
       : (this.gradeScreen || this.rogueSummaryScreen) ? 'RESULT' : 'IDLE'
     const color = phase === 'COMBAT' ? PAL.combat
       : phase === 'WAITING'  ? '#38bdf8'
       : phase === 'RESULT' ? PAL.result : PAL.idle
     ctx.font = '600 9px "JetBrains Mono", monospace'
     const pw = ctx.measureText(phase).width + 12
+    this.chipPlate(pillX, pw)
     ctx.fillStyle = this.rgba(color, 0.15)
     this.roundRect(pillX, 5, pw, 14, 7); ctx.fill()
     ctx.fillStyle = color
@@ -390,6 +442,7 @@ export class RefinedOverlay extends OverlayCore {
     if (this.cfg.ROGUE_MODE_ENABLED) {
       const rogLabel = 'ROG'
       const rw = ctx.measureText(rogLabel).width + 10
+      this.chipPlate(afterPhaseX, rw)
       ctx.fillStyle = this.rgba('#ff4d4d', 0.18)
       this.roundRect(afterPhaseX, 5, rw, 14, 7); ctx.fill()
       ctx.fillStyle = '#ff4d4d'
@@ -399,9 +452,13 @@ export class RefinedOverlay extends OverlayCore {
 
     // Buff indicators (Avatar, Savagery)
     let buffX = afterPhaseX
+    // First, so other chips can't push the countdown off its spot
+    buffX = this.drawStanceChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil)
+    buffX = this.drawStanceChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil)
     ctx.font = '600 9px "JetBrains Mono", monospace'
     if (this.avatarActive) {
       const bw = ctx.measureText('AVT').width + 10
+      this.chipPlate(buffX, bw)
       ctx.fillStyle = this.rgba('#a855f7', 0.18)
       this.roundRect(buffX, 5, bw, 14, 7); ctx.fill()
       ctx.fillStyle = '#a855f7'
@@ -411,6 +468,7 @@ export class RefinedOverlay extends OverlayCore {
     if (this.savageryActive) {
       const label = this.savageryVariant === 'ferocity' ? 'FERO' : 'SAV'
       const bw = ctx.measureText(label).width + 10
+      this.chipPlate(buffX, bw)
       ctx.fillStyle = this.rgba('#f97316', 0.18)
       this.roundRect(buffX, 5, bw, 14, 7); ctx.fill()
       ctx.fillStyle = '#f97316'
@@ -420,8 +478,6 @@ export class RefinedOverlay extends OverlayCore {
     buffX = this.drawDisciplineChip(ctx, buffX, 'INNERFLAME', DISCIPLINE_COLORS.innerflame, this.innerflameUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'WHIRLWIND',  DISCIPLINE_COLORS.whirlwind, this.whirlwindUntil, 0)
     buffX = this.drawDisciplineChip(ctx, buffX, 'STONESTANCE', DISCIPLINE_COLORS.stonestance, this.stonestanceUntil, 0)
-    buffX = this.drawDisciplineChip(ctx, buffX, 'EVASIVE', DISCIPLINE_COLORS.evasive, this.evasiveUntil, 0)
-    buffX = this.drawDisciplineChip(ctx, buffX, 'DEFENSIVE', DISCIPLINE_COLORS.defensive, this.defensiveUntil, 0)
     // One shared cooldown chip, shown once no discipline's active window is running.
     if (now() >= Math.max(this.innerflameUntil, this.whirlwindUntil, this.stonestanceUntil, this.evasiveUntil, this.defensiveUntil)) {
       buffX = this.drawDisciplineChip(ctx, buffX, 'DISC', '#94a3b8', 0, this.discReadyAt)
@@ -432,9 +488,10 @@ export class RefinedOverlay extends OverlayCore {
     ctx.textAlign = 'right'
     ctx.font = '600 11px "JetBrains Mono", monospace'
     ctx.fillStyle = PAL.text
-    ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 70, HEADER_H / 2)
+    // Gives way when the chips need the room
+    if (buffX < w - 105) ctx.fillText(`${this.cfg.PUNCH_INTERVAL.toFixed(2)}s`, w - 70, HEADER_H / 2)
     ctx.font = '500 10px "JetBrains Mono", monospace'
-    ctx.fillStyle = this.hasteCalibrated ? '#ffc844' : PAL.textDim
+    ctx.fillStyle = this.hasteCalibrated ? '#ffc844' : this.disc ? PAL.text : PAL.textDim
     ctx.fillText(`${this.cfg.HASTE_PCT.toFixed(0)}%`, w - 10, HEADER_H / 2)
     ctx.textAlign = 'left'
   }
@@ -478,7 +535,7 @@ export class RefinedOverlay extends OverlayCore {
     const ctx = this.ctx
     ctx.textAlign = 'left'
     ctx.font = '500 9px "JetBrains Mono", monospace'
-    ctx.fillStyle = PAL.textDim
+    ctx.fillStyle = this.disc ? PAL.text : PAL.textDim
     ctx.fillText(label, x, fy)
     const labelW = ctx.measureText(label).width
     ctx.font = '600 11px "JetBrains Mono", monospace'
@@ -490,11 +547,14 @@ export class RefinedOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width, h = this.cfg.WINDOW_HEIGHT
     ctx.fillStyle = PAL.headerFooter; ctx.fillRect(0, h - FOOTER_H, w, FOOTER_H)
+    this.drawDiscFill(h - FOOTER_H, FOOTER_H)
     ctx.fillStyle = PAL.divider;      ctx.fillRect(0, h - FOOTER_H, w, 1)
-    this.drawInnerflameBar(h - FOOTER_H, 2)
-    this.drawWarriorStanceBar(h - FOOTER_H, 2)
-    this.drawWhirlwindBar(h - FOOTER_H + 2, 2)
-    this.drawStonestanceBar(h - FOOTER_H + 4, 2)
+    if (!this.disc) {
+      this.drawInnerflameBar(h - FOOTER_H, 2)
+      this.drawWarriorStanceBar(h - FOOTER_H, 2)
+      this.drawWhirlwindBar(h - FOOTER_H + 2, 2)
+      this.drawStonestanceBar(h - FOOTER_H + 4, 2)
+    }
     ctx.textBaseline = 'middle'
 
     const fy = h - FOOTER_H / 2
@@ -515,7 +575,7 @@ export class RefinedOverlay extends OverlayCore {
         `${this.rhythm.inCombat ? this.rhythm.roundsWithWeave : 0}`, PAL.text)
       this.drawFooterStat(w * (5 / 16), fy, 'AC', acVal, PAL.text)
       this.drawFooterStat(w * (9 / 16), fy, 'NET DPS', `${this.dpsDisplayTotal}`, PAL.text)
-      this.drawFooterStat(w * (7 / 8), fy, 'WEAVED DPS', `+${this.dpsDisplayFist}`, PAL.weaveText)
+      this.drawFooterStat(w * (7 / 8), fy, 'WEAVED DPS', `+${this.dpsDisplayFist}`, this.disc ? PAL.text : PAL.weaveText)
     }
 
     ctx.textAlign = 'left'
@@ -615,6 +675,7 @@ export class RefinedOverlay extends OverlayCore {
         const [sx]      = this.projectAt(swingTime, t)
         if (sx > w) break
         if (sx < -10) continue
+        this.discPlate(sx - 2.5, hy, 6, hh, 0.6)
         ctx.fillStyle = `${PAL.swingBar}0.75)`
         ctx.fillRect(sx - 1.5, hy - 4, 4, hh + 8)
         const [sfx] = this.projectAt(safeEnd, t)
@@ -622,6 +683,7 @@ export class RefinedOverlay extends OverlayCore {
           const gw = Math.max(3, sfx - sx)
           let fade = 1
           if (k === 0) fade = this.weaveBoxFade(swingTime, t)
+          this.discPlate(sx, hy + 10, gw, hh - 20, fade)
           ctx.fillStyle   = `${PAL.weaveFill}${0.85 * fade})`
           ctx.fillRect(sx, hy + 10, gw, hh - 20)
           ctx.strokeStyle = `${PAL.weaveStroke}${1.0 * fade})`
@@ -650,6 +712,7 @@ export class RefinedOverlay extends OverlayCore {
       if (sx > w + 30) break
       if (sx < this.hzX - w) continue
 
+      this.discPlate(sx - 2.5, hy, 6, hh, 0.6)
       ctx.fillStyle = `${PAL.swingBar}0.75)`
       ctx.fillRect(sx - 1.5, hy - 4, 4, hh + 8)
 
@@ -676,6 +739,7 @@ export class RefinedOverlay extends OverlayCore {
           const greenW = Math.max(3, sfx - wx)
           let fade = 1
           if (!isAnticipated) fade = this.weaveBoxFade(swingTime, t)
+          this.discPlate(wx, hy + 10, greenW, hh - 20, fade)
           ctx.fillStyle   = `${PAL.weaveFill}${0.85 * fade})`
           ctx.fillRect(wx, hy + 10, greenW, hh - 20)
           ctx.strokeStyle = `${PAL.weaveStroke}${1.0 * fade})`
@@ -688,6 +752,7 @@ export class RefinedOverlay extends OverlayCore {
         if (orderSet && wndx > tzx) {
           const clampedSfx = Math.max(sfx, tzx)
           const discW = Math.max(2, wndx - clampedSfx)
+          this.discPlate(clampedSfx, hy + 10, discW, hh - 20, 0.45)
           ctx.fillStyle   = 'rgba(140,30,20,0.22)'
           ctx.fillRect(clampedSfx, hy + 10, discW, hh - 20)
           ctx.strokeStyle = 'rgba(200,50,30,0.45)'
@@ -871,7 +936,13 @@ export class RefinedOverlay extends OverlayCore {
     const ctx = this.ctx
     const w = this.canvas.width
     let y = HEADER_H + 6
+    const rogue = this.cfg.ROGUE_MODE_ENABLED
+    if (rogue) {
+      this.drawRogueNotices()
+      if (this.cfg.ROGUE_EVADE_TRACKING_ENABLED) y += EVADE_STRIP_H + 8
+    }
     for (const b of this.banners) {
+      if (rogue && !b.large) continue
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.font = b.large ? '700 22px "Inter", sans-serif' : '500 11px "Inter", sans-serif'
       ctx.fillStyle = this.rgba(b.color, b.alpha)
@@ -896,7 +967,7 @@ export class RefinedOverlay extends OverlayCore {
     const a = gs.alpha
     if (a <= 0) return
     const g = gs.result
-    ctx.fillStyle = this.rgba('#0a0c16', 0.92 * a); ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = this.rgba('#0a0c16', a); ctx.fillRect(0, 0, w, h)
     const colors: Record<string,string> = { S:'#ffd700', A:'#78ff78', B:'#50b4ff', C:'#ffc850', D:'#c87850', F:'#b43c3c' }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
     ctx.font = '700 48px "Space Grotesk", sans-serif'
@@ -915,28 +986,30 @@ export class RefinedOverlay extends OverlayCore {
     ctx.fillStyle = this.rgba(PAL.weaveText, a)
     ctx.fillText(`+${Math.round(g.addedDps)} from weaving`, 96, h / 2 + rowH)
 
-    const col2 = 260
     ctx.fillStyle = this.rgba(PAL.textDim, a)
     ctx.font = '500 10px "JetBrains Mono", monospace'
     const r = (g as any).avgReactionMs
-    ctx.fillText(`${r != null ? Math.round(r) : '—'}ms react`, col2, h / 2 - rowH / 2)
-    ctx.fillText(`1s burst: ${Math.round((g as any).bestOneSecondDamage ?? 0).toLocaleString()}`, col2, h / 2 + rowH / 2)
+    ctx.fillText(`${r != null ? Math.round(r) : '—'}ms react`, SUMMARY_COL2, h / 2)
+    ctx.fillText(`1s burst: ${Math.round((g as any).bestOneSecondDamage ?? 0).toLocaleString()}`, SUMMARY_COL2, h / 2 + rowH)
 
-    ctx.font = '500 9px "JetBrains Mono", monospace'
-    ctx.fillStyle = this.rgba(PAL.textDim, a)
     ctx.textAlign = 'right'
-    ctx.fillText('[ V ] copy  ·  [ space ] dismiss', w - 10, h - 10)
-
+    let copied = false
     if (this.copyFlash) {
       const age = now() - this.copyFlash.born
       const flashAlpha = age < 1400 ? 1 - Math.max(0, (age - 900) / 500) : 0
       if (flashAlpha > 0) {
+        copied = true
         ctx.font = '600 10px "JetBrains Mono", monospace'
         ctx.fillStyle = this.rgba(this.copyFlash.color, a * flashAlpha)
-        ctx.fillText(this.copyFlash.text, w - 10, h - 26)
+        ctx.fillText(this.copyFlash.text, w - 10, h - 10)
       } else {
         this.copyFlash = null
       }
+    }
+    if (!copied) {
+      ctx.font = '500 9px "JetBrains Mono", monospace'
+      ctx.fillStyle = this.rgba(PAL.textDim, a)
+      ctx.fillText('[ V ] copy  ·  [ space ] dismiss', w - 10, h - 10)
     }
     ctx.textAlign = 'left'
   }
@@ -955,6 +1028,7 @@ export class RefinedOverlay extends OverlayCore {
     const w = this.canvas.width
     const hy = this.highwayY, hh = this.highwayH
     ctx.fillStyle = PAL.highway; ctx.fillRect(0, hy, w, hh)
+    this.drawDiscFill(hy, hh)
 
     const bs = this.backstab
     const ready = bs.state === 'ready'
@@ -1014,13 +1088,15 @@ export class RefinedOverlay extends OverlayCore {
     ctx.font = ready ? '700 14px "Space Grotesk", sans-serif' : '700 16px "Space Grotesk", sans-serif'
     ctx.fillStyle = ready ? PAL.hitZone : PAL.text
     ctx.fillText(label, w / 2, hy + 10 + topOffset)
-
-    if (bs.isReadyButNotSwapped) {
-      ctx.font = '600 10px "JetBrains Mono", monospace'
-      ctx.fillStyle = PAL.weaveText
-      ctx.fillText('swap to backstab weapon', w / 2, hy + hh - 10)
-    }
     ctx.textAlign = 'left'
+  }
+
+  /** Hit numbers to the right of the countdown, other messages on the line below it. */
+  private drawRogueNotices(): void {
+    const w = this.canvas.width
+    const topOffset = this.cfg.ROGUE_EVADE_TRACKING_ENABLED ? EVADE_STRIP_H : 0
+    this.drawNoticeRow(this.rogueNotices(true), w / 2 + 66, w - 8, this.highwayY + 11 + topOffset, 16, '"Space Grotesk", sans-serif', PAL.highway)
+    this.drawNoticeRow(this.rogueNotices(false), this.rogueTextX, w - 10, this.highwayY + this.highwayH - 10, 12, '"Inter", sans-serif', PAL.highway)
   }
 
   /** Evade/Hide cooldown strip — pinned to the top of the Rogue Mode highway,
@@ -1082,25 +1158,25 @@ export class RefinedOverlay extends OverlayCore {
     const a = rs.alpha
     if (a <= 0) return
     const r = rs.result
-    ctx.fillStyle = this.rgba('#0a0c16', 0.92 * a); ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = this.rgba('#0a0c16', a); ctx.fillRect(0, 0, w, h)
 
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
     ctx.font = '600 11px "JetBrains Mono", monospace'
     ctx.fillStyle = this.rgba(PAL.textDim, a)
-    ctx.fillText(r.mobName || 'Fight complete', 16, h / 2 - 26)
+    ctx.fillText(r.mobName || 'Fight complete', 16, h / 2 - 28, w - 32)
 
     ctx.font = '700 20px "Space Grotesk", sans-serif'
     ctx.fillStyle = this.rgba(PAL.text, a)
-    ctx.fillText(`NET ${Math.round(r.netDps)} dps`, 16, h / 2 - 4)
+    ctx.fillText(`NET ${Math.round(r.netDps)} dps`, 16, h / 2)
 
     ctx.font = '700 16px "Space Grotesk", sans-serif'
     ctx.fillStyle = this.rgba(PAL.hitZone, a)
-    ctx.fillText(`BACKSTAB ${Math.round(r.backstabDps)} dps`, 16, h / 2 + 16)
+    ctx.fillText(`BACKSTAB ${Math.round(r.backstabDps)} dps`, 16, h / 2 + 24)
 
     ctx.font = '500 10px "JetBrains Mono", monospace'
     ctx.fillStyle = this.rgba(PAL.textDim, a)
-    ctx.fillText(`${r.hits} backstabs landed`, 16, h / 2 + 34)
-    ctx.fillText(`best 1s burst: ${Math.round(r.bestOneSecondDamage).toLocaleString()} dmg`, 16, h / 2 + 48)
+    ctx.fillText(`${r.hits} backstabs landed`, SUMMARY_COL2, h / 2)
+    ctx.fillText(`1s burst: ${Math.round(r.bestOneSecondDamage).toLocaleString()}`, SUMMARY_COL2, h / 2 + 24)
   }
 
   // ── Tiny utils ──────────────────────────────────────────────

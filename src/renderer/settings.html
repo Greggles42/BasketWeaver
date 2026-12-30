@@ -369,40 +369,33 @@
       outline: none;
       border-color: var(--accent);
     }
-    #detectedCharsList:empty::before,
-    #detectedCharsList {
+    .hint-text { font-size: 11px; color: var(--dim); line-height: 1.45; }
+    .char-list { margin-top: 8px; max-height: 220px; overflow-y: auto; }
+    .char-list:empty::before {
+      content: "No characters found yet. Select a log file, or add one below.";
       font-size: 12px;
       color: var(--dim);
     }
-    .ignored-chars-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    .ignored-char-chip {
-      display: inline-flex;
+    .char-row {
+      display: grid;
+      grid-template-columns: 1fr 130px 82px;
       align-items: center;
-      gap: 6px;
+      gap: 10px;
+      padding: 3px 6px;
+      border-left: 2px solid transparent;
+    }
+    .char-row.active { border-left-color: var(--accent); background: var(--surface); }
+    .char-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .char-row .badge { margin-left: 6px; font-size: 10px; color: var(--accent); }
+    .char-row select {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 2px 6px 2px 10px;
+      border-radius: 4px;
+      color: var(--text);
+      padding: 2px 4px;
       font-size: 12px;
-      color: var(--gold);
     }
-    .ignored-char-chip-remove {
-      background: none;
-      border: none;
-      color: var(--dim);
-      cursor: pointer;
-      font-size: 14px;
-      line-height: 1;
-      padding: 0 2px;
-    }
-    .ignored-char-chip-remove:hover {
-      color: var(--accent);
-    }
+    .char-row label { font-size: 12px; white-space: nowrap; }
 
     /* ── Tooltip ───────────────────────────────────────── */
     #settings-tip {
@@ -558,6 +551,17 @@
 
     </div>
 
+    <!-- ── Characters ───────────────────────────────────── -->
+    <details class="section collapsible" open>
+      <summary class="section-title">Characters</summary>
+      <div class="hint-text">Pick a mode for each character; it switches when you log in. <b>Default</b> uses the Tanking and Rogue Mode checkboxes on this tab. While a character with its own mode is active, those checkboxes change that character's mode.</div>
+      <div id="charList" class="char-list"></div>
+      <div class="row" style="margin-top:6px">
+        <input type="text" id="charNameInput" placeholder="Add a character by name" style="flex:1" />
+        <button class="btn-learn-key" id="btnAddChar">Add</button>
+      </div>
+    </details>
+
     <!-- ── Weave Key Monitoring ─────────────────────────── -->
     <div class="section">
       <div class="section-title">Weave Key</div>
@@ -602,8 +606,9 @@
     <div class="section">
       <div class="section-title">Tanking</div>
 
-      <div class="checkbox-grid" data-tip="Makes the overlay taller and shows the melee coming at you: cells 1-4 are the swings of the current attack round, cell 5 is kick/bash/backstab, cell 6 is extra damage (flurry, rampage, ripostes). A track below predicts the NPC's next round from its measured swing interval. Works alongside weaving and Rogue Mode. Needs the chat log, in every tracking mode.">
+      <div class="checkbox-grid" data-tip="Makes the overlay taller and shows the melee coming at you: cells 1-4 are the swings of the current attack round, cell 5 is kick/bash/backstab and spell damage, cell 6 is extra damage (flurry, rampage, ripostes). A track below predicts the NPC's next round from its measured swing interval, and pauses while it casts. A bar on top warns when your target is casting (kick or slam to interrupt) and when you have a debuff that cuts your threat, slows your attacks or strips armor. In the Zeal modes the debuffs come from your buff list, with the time left; type /pipespells all in-game so casts also end exactly when the spell lands. Works alongside weaving and Rogue Mode. Needs the chat log, in every tracking mode.">
         <label style="grid-column: 1 / -1; white-space: nowrap"><input type="checkbox" id="tankingMode" /> Tanking Mode (Incoming Damage)</label>
+        <label class="tank-opt" style="grid-column: 1 / -1; white-space: nowrap" data-tip="For a character who tanks without weaving. Replaces the weave track and the stats below it with one slim strip for your DPS, the target's AC and combat notifications (crits, enrage, tank death, debuff alerts). Buff and discipline timers stay in the header. Weave sounds, weave messages and the letter grade are switched off. Turns Rogue Mode off, since that needs the track."><input type="checkbox" id="tankHideTrack" /> Hide the Weave Track (Tank Only)</label>
       </div>
     </div>
 
@@ -628,23 +633,6 @@
         <label data-tip="When enabled, your fight results are kept locally but never uploaded to the community leaderboard."><input type="checkbox" id="leaderboardOptOut" /> Opt Out of Leaderboard</label>
       </div>
     </div>
-
-    <!-- ── Ignored Characters ──────────────────────────── -->
-    <details class="section collapsible">
-      <summary class="section-title">Ignored Characters</summary>
-      <div class="row" style="min-height:auto;padding-top:0">
-        <span class="hint" style="margin-left:0">While logged in as an ignored character, the overlay will not stay on top of the game window.</span>
-      </div>
-
-      <div id="detectedCharsList" class="checkbox-grid" style="margin-top:6px"></div>
-
-      <div class="row" style="margin-top:8px">
-        <input type="text" id="ignoredCharInput" placeholder="Type a character name" style="flex:1" />
-        <button class="btn-learn-key" id="btnAddIgnoredChar">Add</button>
-      </div>
-
-      <div id="ignoredCharsChips" class="ignored-chars-chips"></div>
-    </details>
 
     <!-- ── Rogue Mode ───────────────────────────────────── -->
     <div class="section">
@@ -716,6 +704,7 @@
         <label data-tip="Let clicks pass through the overlay to the game underneath. Only works while Freeze Window Position is also enabled."><input type="checkbox" id="clickThrough" /> Click-Through Overlay</label>
         <label data-tip="Display a countdown swing timer for the offhand weapon on the overlay."><input type="checkbox" id="offhandTimer" /> Offhand Swing Timer</label>
         <label data-tip="Show every critical hit on the DPS track. When off, only the highest crit per round is shown."><input type="checkbox" id="showAllCrits" /> Show All Crits on Track</label>
+        <label data-tip="While a discipline is active (Innerflame, Whirlwind, Stonestance, Evasive, Defensive), fill the whole overlay with its color. The color drains toward the left as time runs out, uncovering the normal background. Replaces the thin timer lines."><input type="checkbox" id="highVisDisciplines" /> High Visibility Disciplines</label>
       </div>
     </div>
 

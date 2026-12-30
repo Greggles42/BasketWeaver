@@ -26,6 +26,21 @@ export const DISCIPLINE_REUSE_DATA: Record<DisciplineKey, { baseReuseSec: number
 /** How long Evasive / Defensive stay active (CastDiscipline ability_timer = 180000 for both). */
 export const WARRIOR_STANCE_MS = 180_000
 
+/** How long each discipline stays active. */
+export const DISCIPLINE_ACTIVE_MS: Record<DisciplineKey, number> = {
+  stonestance: 12_000, whirlwind: 12_000, innerflame: 12_000, evasive: WARRIOR_STANCE_MS, defensive: WARRIOR_STANCE_MS,
+}
+
+/** The running discipline and the share of its duration still left (1 -> 0), or null. Only one can run at a time. */
+export function activeDiscipline(until: Record<DisciplineKey, number>, t: number): { key: DisciplineKey; frac: number } | null {
+  let best: { key: DisciplineKey; frac: number } | null = null
+  for (const key of Object.keys(until) as DisciplineKey[]) {
+    if (until[key] <= t || (best && until[key] <= until[best.key])) continue
+    best = { key, frac: Math.min(1, (until[key] - t) / DISCIPLINE_ACTIVE_MS[key]) }
+  }
+  return best
+}
+
 /**
  * Mirrors effects.cpp's level-scaling: reuse shrinks 54s for every level above
  * the discipline's minimum-use level, clamped to [234s, 4320s] (3:54-72:00).
@@ -46,6 +61,15 @@ export const DISCIPLINE_COLORS: Record<DisciplineKey, string> = {
   defensive:   '#facc15',
 }
 
+/** High Visibility Disciplines: the same hues, dark enough to keep the overlay's text readable on top. */
+export const DISCIPLINE_FILLS: Record<DisciplineKey, string> = {
+  stonestance: '#5b616d',
+  whirlwind:   '#6f2fb5',
+  innerflame:  '#a04a00',
+  evasive:     '#0a6596',
+  defensive:   '#7d6400',
+}
+
 /**
  * Monk Mend skill reuse. Server starts the timer with MendReuseTime - 1
  * (common/features.h MendReuseTime = 290; client_packet.cpp Handle_OP_Mend), and
@@ -54,6 +78,11 @@ export const DISCIPLINE_COLORS: Record<DisciplineKey, string> = {
  */
 export const MEND_REUSE_SEC = 289
 export const MEND_COLOR = '#34d399'
+
+/** Whole seconds left, e.g. "142s": the Evasive / Defensive countdown, easy to read out to the raid. */
+export function formatSeconds(ms: number): string {
+  return `${Math.max(0, Math.ceil(ms / 1000))}s`
+}
 
 /** Formats a remaining-ms duration as "M:SS" for the cooldown chip. */
 export function formatCooldown(ms: number): string {

@@ -40,11 +40,21 @@ import { parseHaste, calcInterval, parseAtkRating } from './haste-calc'
 import { debugMonitor } from './debug-monitor'
 import { weaveTrace } from './weave-trace'
 import { appendCappedLog } from './capped-log'
+import { TANK_DEBUFF_SPELLS } from '../shared/npc-spells'
 
 
 // PipeMessageType.LogText = 0, PipeMessageType.PipeCmd = 4 (Zeal's "/pipe <text>" command)
 const PIPE_MSG_LOGTEXT = 0
 const PIPE_MSG_CUSTOM  = 4
+// State snapshots sent every 100 ms (Zeal's PipeDelay): UI labels, which include the buff list, and the
+// player with their target. Type 9 is one message per spell action, only with "/pipespells" on (Zeal 1.5.2+).
+const PIPE_MSG_LABEL   = 1
+const PIPE_MSG_PLAYER  = 3
+const PIPE_MSG_SPELL   = 9
+/** Label ids of the 15 buff slots and the 6 song window slots; only the former carry the ticks left. */
+const isBuffLabel = (id: number): boolean => (id >= 45 && id <= 59) || (id >= 135 && id <= 140)
+const ENTITY_NPC = 1
+const TANK_STALE_MS = 5000
 // PipeMessageType.Melee = 11 (Zeal 1.5.2+, enabled in-game with "/pipemelee on"). One message
 // per own melee swing: { source_id, target_id, target, skill_type, damage, result, miss,
 // hand: "primary"|"secondary"|"unknown", hand_src, t, anim }. Only consumed in Zeal Full mode.
@@ -506,6 +516,7 @@ export class ZealReader {
     socket.on('close', () => {
       if (this.shouldLogPipeRetry(pid)) this.log(`[ZealReader] Pipe closed for PID ${pid}`)
       this.connectedPids.delete(pid)
+      if (this.connectedPids.size === 0) this.clearTankState()
       const idx = this.sockets.indexOf(socket)
       if (idx !== -1) this.sockets.splice(idx, 1)
       this.scheduleNextScan(1000)   // EQ closed or relogged — look for the new process soon
@@ -543,6 +554,10 @@ export class ZealReader {
     }
     const isMelee = outer.type === PIPE_MSG_MELEE
     if (weaveTrace.active) this.traceRawPipe(json, outer)
+    if (outer.type === PIPE_MSG_LABEL || outer.type === PIPE_MSG_PLAYER || outer.type === PIPE_MSG_SPELL) {
+      this.processTankState(outer)
+      return
+    }
     if (isMelee && !this.full) return   // hybrid/log modes get swings from LogText + the log file
     if ((outer.type !== PIPE_MSG_LOGTEXT && outer.type !== PIPE_MSG_CUSTOM && !isMelee) || !outer.data) return
 
@@ -589,6 +604,52 @@ export class ZealReader {
     }
 
     this.processZealMessage(logType, text)
+  }
+
+  // ── Tanking Mode ─────────────────────────────────────────────
+  private lastTankBuffs: string | null = null    // what was last sent, null = nothing
+  private lastTankTarget: string | null = null
+  private tankStaleTimer: NodeJS.Timeout | null = null
+
+  /** Buff list, live target and finished casts for Tanking Mode. Only changes are sent on. */
+  private processTankState(outer: { type: number; character?: string; data?: unknown }): void {
+    if (!this.cfg.TANKING_MODE) { this.lastTankBuffs = this.lastTankTarget = null; return }
+    // Every running client sends these; only the character being tracked counts.
+    if (!outer.character || outer.character !== this.characterName) return
+    const data = parseInnerData(outer.data) as unknown
+    const ts = performance.now()
+    // Normally several per second. Silence means zoning, camping or character select: don't keep old state up.
+    if (this.tankStaleTimer) this.tankStaleTimer.refresh()
+    else this.tankStaleTimer = setTimeout(() => this.clearTankState(), TANK_STALE_MS)
+    if (outer.type === PIPE_MSG_LABEL) {
+      if (!Array.isArray(data)) return
+      const buffs = (data as { type: number; value?: string; meta?: { ticks?: number } | null }[])
+        .filter(l => isBuffLabel(l.type) && TANK_DEBUFF_SPELLS.has((l.value ?? '').trim()))
+        .map(l => ({ name: l.value!.trim(), ticks: l.meta?.ticks ?? 0 }))
+      const key = JSON.stringify(buffs)
+      if (key === this.lastTankBuffs) return
+      this.lastTankBuffs = key
+      this.emit({ type: EvType.TANK_BUFFS, ts, data: { buffs } })
+    } else if (outer.type === PIPE_MSG_PLAYER) {
+      const p = data as { target_name?: string; target_type?: number } | null
+      if (!p || (p.target_name === undefined && 'target_id' in p)) return    // older Zeal: id only
+      const name = p.target_type === ENTITY_NPC ? (p.target_name ?? '').replace(/_/g, ' ').trim() : ''
+      if (name === this.lastTankTarget) return
+      this.lastTankTarget = name
+      this.emit({ type: EvType.TANK_TARGET, ts, data: { name } })
+    } else {
+      const s = data as { source_name?: string } | null
+      if (s?.source_name) this.emit({ type: EvType.TANK_SPELL_LANDED, ts, data: { caster: s.source_name.replace(/_/g, ' ').trim() } })
+    }
+  }
+
+  /** The pipe is gone or silent: tell the overlay to go back to what the log shows. */
+  private clearTankState(): void {
+    if (this.tankStaleTimer) { clearTimeout(this.tankStaleTimer); this.tankStaleTimer = null }
+    const ts = performance.now()
+    if (this.lastTankBuffs !== null)  this.emit({ type: EvType.TANK_BUFFS, ts, data: { buffs: null } })
+    if (this.lastTankTarget !== null) this.emit({ type: EvType.TANK_TARGET, ts, data: { name: null } })
+    this.lastTankBuffs = this.lastTankTarget = null
   }
 
   /** `allowSwitch`: this message is proof of who is fighting (an own-swing message). Only honoured in
@@ -1329,6 +1390,7 @@ export class ZealReader {
 
   stop(): void {
     this.stopped = true
+    this.clearTankState()
     if (this.scanTimer) { clearTimeout(this.scanTimer); this.scanTimer = null }
     for (const s of this.sockets) { try { s.destroy() } catch {} }
     this.sockets = []

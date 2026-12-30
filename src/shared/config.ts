@@ -138,9 +138,12 @@ export const Config = {
   TANK_DEATH_MONITOR: true,
 
   // ── Tanking Mode ─────────────────────────────────────────────
-  // Adds a panel below the overlay with the NPC's incoming melee and its swing timer.
+  // Adds a panel below the overlay with the NPC's incoming melee, casts and debuffs, and its swing timer.
   TANKING_MODE: false,
-  TANK_PANEL_HEIGHT: 72,
+  TANK_PANEL_HEIGHT: 92,
+  // Tanking Mode for a character that doesn't weave: the track and footer give way to one slim notification strip.
+  TANK_HIDE_TRACK: false,
+  TANK_ONLY_HEIGHT: 52,      // header + strip, replaces WINDOW_HEIGHT
 
   // ── Weave key monitor ────────────────────────────────────────
   // Windows Virtual Key code of the key the player uses to initiate a weave
@@ -150,6 +153,8 @@ export const Config = {
   WEAVE_KEY_CODE:     0,
   WEAVE_KEY_DISPLAY:  '',
   SHOW_ALL_CRITS: true,
+  // While a discipline runs, fill the whole overlay with its colour as a draining meter (replaces the thin timer lines).
+  HIGH_VIS_DISCIPLINES: false,
 
   // ── Weapon / haste ────────────────────────────────────────────
   BASE_WEAPON_DELAY:    20,  // EQ tenths-of-seconds
@@ -558,6 +563,10 @@ export const Config = {
   // names (case-insensitive), the overlay window is not kept always-on-top.
   IGNORED_CHARACTERS: [] as string[],
 
+  // ── Per-character mode ──────────────────────────────────────────
+  // Overrides the Rogue / Tanking / hide-track toggles while that character is active (shared/character-modes.ts).
+  CHARACTER_MODES: {} as import('./character-modes').CharacterModeMap,
+
   // Critical hit notification lines — separate from the damage line
   CRIT_HIT_PATTERNS: [
     'You deliver a Crippling Blow',
@@ -574,7 +583,13 @@ export const Config = {
 
 export type ConfigType = typeof Config
 
+/** Tanking Mode without the weave track: only the header, a notification strip and the tank panel are shown. */
+export function tankOnly(c: ConfigType): boolean { return c.TANKING_MODE && c.TANK_HIDE_TRACK }
+
+/** Height of the part above the Tanking Mode panel. */
+export function baseHeight(c: ConfigType): number { return tankOnly(c) ? c.TANK_ONLY_HEIGHT : c.WINDOW_HEIGHT }
+
 /** Overlay window height: the normal overlay plus the Tanking Mode panel when it's on. */
 export function overlayHeight(c: ConfigType): number {
-  return c.WINDOW_HEIGHT + (c.TANKING_MODE ? c.TANK_PANEL_HEIGHT : 0)
+  return baseHeight(c) + (c.TANKING_MODE ? c.TANK_PANEL_HEIGHT : 0)
 }

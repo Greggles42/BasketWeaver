@@ -25,6 +25,7 @@ export class BackstabTimer {
   private readyAt = 0          // performance.now() timestamp when backstab is next available
   private cooldownMs = ROGUE_BACKSTAB_BASE_TENTHS * 100 // ms, rescaled by onHasteChanged
   private backstabSetActive = false
+  private landedOnThisSet = false  // a backstab was used since the last weapon swap
 
   // One-shot banner guards — set by the overlay once it has pushed the banner
   // for the current cycle, cleared here when the underlying condition resets.
@@ -64,6 +65,7 @@ export class BackstabTimer {
    *  the configured backstab set name. */
   onBandolierChanged(isBackstabSet: boolean): void {
     this.backstabSetActive = isBackstabSet
+    this.landedOnThisSet = false
     if (isBackstabSet) this.swapInPromptShown = false
     else this.swapOutPromptShown = false
   }
@@ -72,6 +74,7 @@ export class BackstabTimer {
   onBackstabAttack(ts: number): void {
     this.state = 'cooldown'
     this.readyAt = ts + this.cooldownMs
+    this.landedOnThisSet = true
     this.swapInPromptShown = false
     this.swapOutPromptShown = false
   }
@@ -123,8 +126,9 @@ export class BackstabTimer {
   }
 
   /** A backstab just landed and the player is still on the backstab set —
-   *  remind them to swap back to their DPS weapons. */
+   *  remind them to swap back to their DPS weapons. Not when the set was only just
+   *  equipped for the next backstab, even though the cooldown is still running. */
   get shouldPromptSwapOut(): boolean {
-    return this.state === 'cooldown' && this.backstabSetActive
+    return this.state === 'cooldown' && this.backstabSetActive && this.landedOnThisSet
   }
 }

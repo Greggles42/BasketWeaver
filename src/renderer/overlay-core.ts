@@ -7,18 +7,20 @@
  * wording and the draw* methods — so a behaviour fix is made once and applies to both.
  */
 
-import { Config, type ConfigType } from '../shared/config'
+import { Config, baseHeight, tankOnly, type ConfigType } from '../shared/config'
+import { lookupMobAc } from '../shared/mob-ac'
 import { EvType, type GameEvent, type HitRecord } from '../shared/events'
 import { RhythmEngine, type GradeResult } from './rhythm-engine'
 import { AudioManager } from './audio-manager'
 import type { EncounterRecord } from '../shared/leaderboard-types'
-import { computeDiscReuseSeconds, MEND_REUSE_SEC, WARRIOR_STANCE_MS } from '../shared/discipline-timers'
+import { activeDiscipline, computeDiscReuseSeconds, DISCIPLINE_COLORS, DISCIPLINE_FILLS, MEND_REUSE_SEC, WARRIOR_STANCE_MS, type DisciplineKey } from '../shared/discipline-timers'
 import { BackstabTimer } from './backstab-timer'
 import { EvadeTimer } from './evade-timer'
+import type { TankDebuff } from '../shared/npc-spells'
 import { IncomingTracker, type BurstKind, type SwingResult } from './incoming-tracker'
 import { drawTankPanel, type TankPalette } from './tank-panel'
 import { trace, traceRecording, setRunwaySnapshotProvider } from './weave-trace'
-import { COMBAT_IDLE_TIMEOUT_MS, now, bestWindowDamage, DEBUFF_ALERT_SOUND_NAMES, Banner, GradeScreen, RogueSummaryScreen, Shard } from './overlay-anim'
+import { COMBAT_IDLE_TIMEOUT_MS, now, bestWindowDamage, DEBUFF_ALERT_SOUND_NAMES, Banner, GradeScreen, RogueSummaryScreen, Shard, rgbaHex } from './overlay-anim'
 
 export type BannerKind =
   | 'weaponMode' | 'swingTimer' | 'maxHit' | 'cursor' | 'oor' | 'weapon' | 'offhand' | 'message' | 'haste'
@@ -28,6 +30,11 @@ export interface BannerArgs {
   name?: string; delay?: number; hastePct?: number; interval?: number
   text?: string; color?: string; success?: boolean; backstabCrit?: boolean
 }
+
+export interface Notice { text: string; color: string; alpha: number }
+
+/** Banners about weaving or the player's own swing timing: noise when the weave track is hidden. */
+const WEAVE_BANNERS: ReadonlySet<BannerKind> = new Set(['weaponMode', 'swingTimer', 'weapon', 'offhand', 'autoCal'])
 
 export abstract class OverlayCore {
   // ── Style hooks (the only things the two overlay styles supply) ──────────
@@ -77,6 +84,7 @@ export abstract class OverlayCore {
     }
   }
   protected pushStyled(kind: BannerKind, durationMs: number, a: BannerArgs = {}, sub?: string, big = false): void {
+    if (this.tankOnly && WEAVE_BANNERS.has(kind)) return
     const s = this.bannerStyle(kind, a)
     const b = new Banner(s.text, s.color, durationMs, sub)
     if (big) this.pushBigBanner(b); else this.banners.push(b)
@@ -98,12 +106,147 @@ export abstract class OverlayCore {
   /** Tanking Mode: NPC melee aimed at the player. Independent of weave / rogue combat state. */
   readonly incoming = new IncomingTracker()
 
+  /** Live target from the Zeal pipe; null without it. */
+  private zealTarget: string | null = null
+  /** The pipe knows the target at once; otherwise it is whoever the player last swung at. */
+  private get tankTarget(): string { return this.zealTarget ?? this.currentTarget }
+
+  /** Tanking Mode with the weave track hidden: no track, footer, grade, or weave sounds and banners. */
+  protected get tankOnly(): boolean { return tankOnly(this.cfg) }
+
+  /** The one notification the slim strip has room for: big alerts, then other alerts, then hit numbers. */
+  private stripNotice(): Notice | null {
+    let best: Banner | null = null, bestRank = -1
+    for (const b of this.banners) {
+      const rank = b.large ? 2 : b.bigNumber === undefined ? 1 : 0
+      if (rank >= bestRank) { best = b; bestRank = rank }      // newest of the most important kind
+    }
+    if (best) return { text: best.text.replace(/\n/g, ' ') + (best.bigNumber ? ` ${best.bigNumber}` : ''), color: best.color, alpha: best.alpha }
+    if (this.wuProcFlash > 0) return { text: `${this.wuProcLabel}  ${this.wuProcSub}`, color: '#ffd700', alpha: Math.min(1, this.wuProcFlash * 2.5) }
+    if (this.quadAttackFlash > 0)   return { text: 'QUAD ATK',   color: '#ff7d3b', alpha: this.quadAttackFlash }
+    if (this.tripleAttackFlash > 0) return { text: 'TRIPLE ATK', color: '#ff8c3c', alpha: this.tripleAttackFlash }
+    if (!this.inCombat && !this.logSelected) return { text: 'No log file selected', color: '#a0a8d2', alpha: 0.6 }
+    if (!this.inCombat && now() - this.lastLogActivityTs > 15_000) return { text: 'Log not updating', color: '#a0a8d2', alpha: 0.4 }
+    return null
+  }
+
+  /** Tank only: DPS and target AC on the left, notifications in the rest. Takes the place of track and footer. */
+  protected drawStatusStrip(y: number, p: TankPalette): void {
+    const ctx = this.ctx
+    const w = this.canvas.width, h = baseHeight(this.cfg) - y, cy = y + h / 2
+    ctx.fillStyle = p.track; ctx.fillRect(0, y, w, h)
+    this.drawDiscFill(y, h)
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left'
+    const ac = lookupMobAc(this.currentTarget)
+    let x = 10
+    for (const [label, value] of [['DPS', `${this.dpsDisplayTotal}`], ['AC', ac === 'ambiguous' ? '--*' : `${ac ?? '--'}`]]) {
+      ctx.font = `600 9px ${p.font}`;  ctx.fillStyle = this.disc ? p.text : p.dim;  ctx.fillText(label, x, cy); x += ctx.measureText(label).width + 4
+      ctx.font = `700 12px ${p.font}`; ctx.fillStyle = p.text; ctx.fillText(value, x, cy)
+      x += Math.max(28, ctx.measureText(value).width) + 8      // fixed minimum, so the row doesn't jitter
+    }
+    const n = this.stripNotice()
+    if (!n) return
+    const room = w - 8 - x
+    let size = 15
+    do { ctx.font = `600 ${size}px ${p.bannerFont}` } while (ctx.measureText(n.text).width > room && --size > 8)
+    let text = n.text
+    while (text.length > 1 && ctx.measureText(text).width > room) text = text.replace(/.…?$/u, '…').replace(/^…$/, '')
+    ctx.textAlign = 'center'
+    ctx.fillStyle = rgbaHex(n.color, n.alpha)
+    ctx.fillText(text, x + room / 2, cy)
+    ctx.textAlign = 'left'
+  }
+
+  /**
+   * Rogue Mode messages, newest first. The top of its track belongs to the evade strip and the middle to the
+   * countdown, so they get their own spots (drawRogueNotices in each style) instead of the usual banner stack.
+   */
+  protected rogueNotices(big: boolean): Notice[] {
+    const list = this.banners.filter(b => !b.large && (b.bigNumber !== undefined) === big).reverse()
+      .map(b => ({ text: b.text.replace(/\n/g, ' ') + (b.bigNumber ? ` ${b.bigNumber}` : ''), color: b.color, alpha: b.alpha }))
+    if (big) return list
+    // One swap message at most, and only while that swap is still called for.
+    const swapIn = this.bannerStyle('swapBackstab', {}), swapOut = this.bannerStyle('swapDps', {})
+    const rest = list.filter(n => n.text !== swapIn.text && n.text !== swapOut.text)
+    const swap = this.backstab.isReadyButNotSwapped ? { ...swapIn, alpha: 1 }
+      : list.find(n => (n.text === swapIn.text && this.backstab.shouldPromptSwapIn)
+          || (n.text === swapOut.text && this.backstab.shouldPromptSwapOut))
+    return swap ? [swap, ...rest] : rest
+  }
+
+  /** Left edge for Rogue Mode text: clear of the hit line, unless the line sits too far right to leave room. */
+  protected get rogueTextX(): number {
+    const x = this.hzX + this.cfg.HIT_ZONE_VISUAL_OFFSET + 14
+    return x < this.canvas.width * 0.35 ? x : 10
+  }
+
+  /** Notices side by side, centred between x0 and x1. Shrinks to fit, then leaves out the oldest. */
+  protected drawNoticeRow(items: readonly Notice[], x0: number, x1: number, y: number, size: number, font: string, plate: string): void {
+    const ctx = this.ctx, GAP = 14, MIN = 9
+    const row = [...items]
+    const width = (): number => row.reduce((s, n) => s + ctx.measureText(n.text).width, GAP * (row.length - 1))
+    for (let px = size; row.length > 0; ) {
+      ctx.font = `700 ${px}px ${font}`
+      if (width() <= x1 - x0 || (row.length === 1 && px === MIN)) break
+      if (px > MIN) px--
+      else { row.pop(); px = size }
+    }
+    if (row.length === 0) return
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
+    let x = Math.max(x0, (x0 + x1 - width()) / 2)
+    // Backing, so the backstab marker scrolling past doesn't cut through the words
+    ctx.globalAlpha = Math.max(...row.map(n => n.alpha)) * 0.85
+    ctx.fillStyle = plate; ctx.fillRect(x - 4, y - 7, Math.min(width(), x1 - x0) + 8, 14)
+    ctx.globalAlpha = 1
+    for (const n of row) {
+      ctx.fillStyle = rgbaHex(n.color, n.alpha)
+      ctx.fillText(n.text, x, y, x1 - x0)
+      x += ctx.measureText(n.text).width + GAP
+    }
+  }
+
+  /** End of a fight: the weave grade, or just the numbers when the player isn't weaving. */
+  private showFightResult(r: GradeResult): void {
+    if (!this.tankOnly) { this.gradeScreen = new GradeScreen(r); return }
+    this.pushStyled('message', 5000, { text: `Fight over: ${Math.round(r.totalDps)} DPS`, color: '#5aa8eb' })
+  }
+
+  /** White on the High Visibility fill, where the discipline's own colour would blend in. */
+  private pushDiscBanner(kind: 'whirlwind' | 'stonestance' | 'evasive' | 'defensive'): void {
+    const s = this.bannerStyle(kind, {})
+    this.banners.push(new Banner(s.text, this.cfg.HIGH_VIS_DISCIPLINES ? '#ffffff' : s.color, 3000))
+  }
+
+  protected updateDisc(): void {
+    this.disc = this.cfg.HIGH_VIS_DISCIPLINES ? activeDiscipline({
+      innerflame: this.innerflameUntil, whirlwind: this.whirlwindUntil, stonestance: this.stonestanceUntil,
+      evasive: this.evasiveUntil, defensive: this.defensiveUntil,
+    }, now()) : null
+  }
+
+  /** One horizontal band of the discipline meter. Called right after each area paints its own background, so
+   *  the bands join into one fill and everything else is drawn on top of it. */
+  protected drawDiscFill(y: number, h: number): void {
+    if (!this.disc) return
+    const ctx = this.ctx, EDGE = 3
+    const x = this.canvas.width * this.disc.frac
+    ctx.fillStyle = DISCIPLINE_FILLS[this.disc.key];  ctx.fillRect(0, y, x, h)
+    ctx.fillStyle = DISCIPLINE_COLORS[this.disc.key]; ctx.fillRect(x - EDGE, y, EDGE, h)
+  }
+
+  /** Dark backing under a marker or weave box, so its colour doesn't mix with the discipline fill. */
+  protected discPlate(x: number, y: number, w: number, h: number, alpha: number): void {
+    if (!this.disc) return
+    this.ctx.fillStyle = `rgba(0,0,0,${alpha})`; this.ctx.fillRect(x, y, w, h)
+  }
+
   /** Draws the Tanking Mode panel in the extra height below the normal overlay. */
   protected drawIncoming(palette: TankPalette): void {
     if (!this.cfg.TANKING_MODE) return
     const t = now()
-    drawTankPanel(this.ctx, { x: 0, y: this.cfg.WINDOW_HEIGHT, w: this.cfg.WINDOW_WIDTH, h: this.cfg.TANK_PANEL_HEIGHT },
-      this.incoming.view(t, this.currentTarget), t, this.hzX + this.cfg.HIT_ZONE_VISUAL_OFFSET, this.speed, palette)
+    drawTankPanel(this.ctx, { x: 0, y: baseHeight(this.cfg), w: this.cfg.WINDOW_WIDTH, h: this.cfg.TANK_PANEL_HEIGHT },
+      this.incoming.view(t, this.tankTarget), this.incoming.activeDebuffs(t), t, this.hzX + this.cfg.HIT_ZONE_VISUAL_OFFSET, this.speed,
+      this.disc ? { ...palette, dim: palette.text } : palette, this.disc ? (y, h) => this.drawDiscFill(y, h) : undefined)
   }
 
   private handleIncoming(ev: GameEvent): void {
@@ -116,9 +259,23 @@ export abstract class OverlayCore {
         this.incoming.playerName = this.charName || this.cfg.LEADERBOARD_CHARACTER_NAME
         this.incoming.onBurst(d.attacker as string, d.kind as BurstKind, d.victim as string | undefined, ev.ts)
         break
+      case EvType.INCOMING_CAST:
+        this.incoming.onCast(d.caster as string, d.state === 'begin', ev.ts, this.tankTarget)
+        break
+      case EvType.INCOMING_SPELL: this.incoming.onSpell(d.damage as number, ev.ts, this.tankTarget); break
+      case EvType.TANK_DEBUFF:
+        if (d.landed) this.incoming.onDebuff(d.landed as TankDebuff, ev.ts, this.tankTarget)
+        else this.incoming.onDebuffFaded(d.faded as TankDebuff[])
+        break
+      case EvType.TANK_BUFFS:  this.incoming.onBuffList(d.buffs as { name: string; ticks: number }[] | null, ev.ts); break
+      case EvType.TANK_TARGET: this.zealTarget = d.name as string | null; break
+      case EvType.TANK_SPELL_LANDED: this.incoming.onSpellLanded(d.caster as string, ev.ts); break
       case EvType.MOB_SLOWED:   this.incoming.onSpeedChanged((d.mobName as string) ?? ''); break
       case EvType.MOB_DIED:     this.incoming.onMobDied((d.mobName as string) ?? ''); break
       case EvType.COMBAT_END:                              // you died, zoned or logged in
+        if (/\bYou have been slain\b/i.test((d.line as string) ?? '')) this.incoming.clearDebuffs()
+        this.incoming.reset()
+        break
       case EvType.ZONE_CHANGED: this.incoming.reset(); break
     }
   }
@@ -228,6 +385,8 @@ export abstract class OverlayCore {
   protected stonestanceUntil = 0   // performance.now() expiry; 0 = inactive
   protected evasiveUntil     = 0   // performance.now() expiry; 0 = inactive
   protected defensiveUntil   = 0   // performance.now() expiry; 0 = inactive
+  /** High Visibility Disciplines: the discipline being shown as a full-overlay meter, set at the start of each frame. */
+  protected disc: { key: DisciplineKey; frac: number } | null = null
   // The server uses ONE shared reuse timer for all disciplines: performance.now()
   // timestamp when any discipline becomes usable again. Persists through death/zone.
   protected discReadyAt = 0
@@ -272,7 +431,7 @@ export abstract class OverlayCore {
 
   /** Nothing is animating or fighting: a repaint would look identical, so the loop can run slowly. */
   protected isIdleFrame(t: number): boolean {
-    return !(this.cfg.TANKING_MODE && this.incoming.view(t, this.currentTarget)) &&
+    return !(this.cfg.TANKING_MODE && (this.incoming.view(t, this.tankTarget) || this.incoming.activeDebuffs(t).length > 0)) &&
       !this.cfg.ROGUE_MODE_ENABLED && !this.rhythm.inCombat && t > this.postCombatGlideUntil &&
       this.banners.length === 0 && !this.gradeScreen && !this.rogueSummaryScreen && !this.copyFlash &&
       this.weaveShards.length === 0 && !this.extraAnimating() &&
@@ -474,7 +633,7 @@ export abstract class OverlayCore {
           this.lastGradeResult = result
           this.pushHistory(result)
           this.sendLeaderboardRecord(result)
-          this.gradeScreen = new GradeScreen(result)
+          this.showFightResult(result)
         }
         this.clearRapidAttackMute()
         break
@@ -538,12 +697,12 @@ export abstract class OverlayCore {
         this.rhythm.onMainhandCrush(crushTs, damage, hit, this.weaveBandolierActive)
         this.lastCombatActivity = crushTs
         this.consecutiveCrushesWithoutFist++
-        if (this.consecutiveCrushesWithoutFist >= OverlayCore.RAPID_CRUSH_THRESHOLD) {
+        if (!this.tankOnly && this.consecutiveCrushesWithoutFist >= OverlayCore.RAPID_CRUSH_THRESHOLD) {
           this.audioMutedRapidAttack = true
           this.rapidAttackMuteUntil = crushTs + OverlayCore.RAPID_MUTE_MS
           this.audio.setTemporaryMute(true)
         }
-        this.playCueOncePerTick('crush', ev, true)
+        if (!this.tankOnly) this.playCueOncePerTick('crush', ev, true)
         this.oorLastSoundTs = 0
         break
       }
@@ -589,6 +748,7 @@ export abstract class OverlayCore {
         this.dwPendingTs = 0  // offhand swing confirmed — cancel any pending DW no-roll timer
         this.consecutiveCrushesWithoutFist = 0
         if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
+        if (this.tankOnly) break   // damage is counted; there is no weave to give feedback on
         const [hzx, hzy] = this.hzCenter()
         if (isClip) {
           this.clipFeedback(this.rhythm.clipEvents > clipsBefore)
@@ -852,7 +1012,7 @@ export abstract class OverlayCore {
         if (this.audioMutedRapidAttack) this.clearRapidAttackMute()
         if (isClip) {
           this.clipFeedback(this.rhythm.clipEvents > clipsBefore)
-        } else {
+        } else if (!this.tankOnly) {
           this.missFlash = 1
           if (this.cfg.FIST_SOUND_ON_MISS) {
             setTimeout(() => {
@@ -915,7 +1075,7 @@ export abstract class OverlayCore {
           this.whirlwindUntil = active ? t + 12000 : 0
           if (active) {
             this.discReadyAt = t + computeDiscReuseSeconds('whirlwind', this.cfg.CHARACTER_LEVEL) * 1000
-            this.pushStyled('whirlwind', 3000)
+            this.pushDiscBanner('whirlwind')
             if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add('whirlwind')
           }
         }
@@ -924,7 +1084,7 @@ export abstract class OverlayCore {
           this.stonestanceUntil = active ? t + 12000 : 0
           if (active) {
             this.discReadyAt = t + computeDiscReuseSeconds('stonestance', this.cfg.CHARACTER_LEVEL) * 1000
-            this.pushStyled('stonestance', 3000)
+            this.pushDiscBanner('stonestance')
             if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add('stonestance')
           }
         }
@@ -935,7 +1095,7 @@ export abstract class OverlayCore {
           else this.defensiveUntil = until
           if (active) {
             this.discReadyAt = t + computeDiscReuseSeconds(buff, this.cfg.CHARACTER_LEVEL) * 1000
-            this.pushStyled(buff, 3000)
+            this.pushDiscBanner(buff)
             if (this.rhythm.inCombat) this.rhythm.disciplinesUsed.add(buff)
           }
         }
@@ -1115,7 +1275,7 @@ export abstract class OverlayCore {
       case ' ': this.gradeScreen?.dismiss(); break
       case 'ArrowUp':   this.rhythm.adjustInterval(+0.25); break
       case 'ArrowDown': this.rhythm.adjustInterval(-0.25); break
-      case 'r': case 'R': this.resetTrack(); this.incoming.reset(); break
+      case 'r': case 'R': this.resetTrack(); this.incoming.reset(); this.incoming.clearDebuffs(); break
       case 'v': case 'V': this.copyToClipboard(); break
     }
   }
@@ -1123,7 +1283,7 @@ export abstract class OverlayCore {
   /** A weave landed too late (or too early, before the 2H swing came back up) and clipped the 2H swing. Feedback fires once per lost
    *  swing (`fresh`); the engine has already counted it against the grade. */
   protected clipFeedback(fresh: boolean): void {
-    if (!fresh) return
+    if (!fresh || this.tankOnly) return
     this.clipWarn = 1
     this.audio.play('error')
     this.pushStyled('message', 1500, { text: 'WEAVE CLIPPED', color: '#ff4040' })
@@ -1146,6 +1306,7 @@ export abstract class OverlayCore {
   }
 
   protected armDwNoRoll(ts: number): void {
+    if (this.tankOnly) return
     const sinceMainhand = ts - this.lastMainhandSwingTs
     let reason = ''
     if (this.lastMainhandSwingTs <= 0)                                   reason = 'no mainhand swing seen yet'
@@ -1171,6 +1332,7 @@ export abstract class OverlayCore {
    *  Plays an audio confirmation and scores the attempt in the rhythm engine, so a
    *  dual-wield roll failure (nothing in the log) still counts toward keystroke grading. */
   handleWeaveKeyPressed(ts: number): void {
+    if (this.tankOnly) return
     trace('key-recv', { inCombat: this.rhythm.inCombat, keystrokeGrading: this.cfg.KEYSTROKE_GRADING, inferredDw: this.cfg.INFERRED_DW_CHECKS }, true)
     if (!this.rhythm.inCombat) {
       this.dwWeaveDebug('weave key pressed outside combat — ignored', {})
@@ -1216,6 +1378,16 @@ export abstract class OverlayCore {
     this.combatStartTs = 0
     this.swingTimerEverValid = false
     this.dwPendingTs = 0
+  }
+
+  /** Tanking Mode or its hide-track option changed: drop whatever belonged to the old layout. */
+  onLayoutChanged(): void {
+    this.incoming.reset()
+    if (!this.tankOnly) return
+    this.gradeScreen = null
+    this.weaveHeld = null
+    this.dwPendingTs = 0
+    this.clearRapidAttackMute()
   }
 
   /** Called when Rogue Mode is toggled on/off mid-session (Settings or tray) so
@@ -1566,7 +1738,7 @@ export abstract class OverlayCore {
         this.postCombatRoundOpen  = this.rhythm.roundOpen
         const result = this.rhythm.onCombatEnd(t)
         this.audio.play('combat_end')
-        this.gradeScreen = new GradeScreen(result)
+        this.showFightResult(result)
         this.lastCombatActivity = 0
       }
 

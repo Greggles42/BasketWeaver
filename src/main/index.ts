@@ -27,6 +27,7 @@ import { autoUpdater } from 'electron-updater'
 import type { EncounterRecord } from '../shared/leaderboard-types'
 import { debugMonitor } from './debug-monitor'
 import { overlayFlags } from '../shared/flags'
+import { CHARACTER_MODES, changeFlags, characterFromLog, cleanModes, findCharacter, modeOf, type ModeFlags } from '../shared/character-modes'
 import { weaveTrace } from './weave-trace'
 import { SETTINGS, SETTING_KEYS, OVERLAY_SETTING_KEYS, coerceSetting } from '../shared/settings-schema'
 import { appendCappedLog, flushCappedLogs } from './capped-log'
@@ -90,6 +91,8 @@ function buildDebugReport(): Record<string, unknown> {
       GOOD_WINDOW: Config.GOOD_WINDOW,
       KEYSTROKE_GRADING: Config.KEYSTROKE_GRADING,
       ROGUE_MODE_ENABLED: Config.ROGUE_MODE_ENABLED,
+      TANKING_MODE: Config.TANKING_MODE,
+      TANK_HIDE_TRACK: Config.TANK_HIDE_TRACK,
       BASE_WEAPON_NAME: Config.BASE_WEAPON_NAME,
       BASE_WEAPON_DELAY: Config.BASE_WEAPON_DELAY,
       OFFHAND_WEAPON_NAME: Config.OFFHAND_WEAPON_NAME,
@@ -273,6 +276,7 @@ function loadSettings(): void {
       if (Array.isArray(saved.IGNORED_CHARACTERS)) {
         Config.IGNORED_CHARACTERS = saved.IGNORED_CHARACTERS.filter((v: unknown) => typeof v === 'string')
       }
+      Config.CHARACTER_MODES = cleanModes(saved.CHARACTER_MODES)
       if (typeof saved.ROGUE_MODE_ENABLED      === 'boolean') Config.ROGUE_MODE_ENABLED      = saved.ROGUE_MODE_ENABLED
       if (typeof saved.ROGUE_BACKSTAB_SET_NAME === 'string')  Config.ROGUE_BACKSTAB_SET_NAME = saved.ROGUE_BACKSTAB_SET_NAME
       if (typeof saved.ROGUE_MAX_HIT_TRACKING_ENABLED === 'boolean') Config.ROGUE_MAX_HIT_TRACKING_ENABLED = saved.ROGUE_MAX_HIT_TRACKING_ENABLED
@@ -295,6 +299,7 @@ function loadSettings(): void {
       }
     }
   } catch {}
+  defaultFlags = currentFlags()
   settingsLoaded = true
 }
 
@@ -340,7 +345,7 @@ function writeSettingsNow(): void {
       ALWAYS_ON_TOP_MODE:        Config.ALWAYS_ON_TOP_MODE,
       LEADERBOARD_CHARACTER_NAME: Config.LEADERBOARD_CHARACTER_NAME,
       IGNORED_CHARACTERS:         Config.IGNORED_CHARACTERS,
-      ROGUE_MODE_ENABLED:         Config.ROGUE_MODE_ENABLED,
+      CHARACTER_MODES:            Config.CHARACTER_MODES,
       ROGUE_BACKSTAB_SET_NAME:    Config.ROGUE_BACKSTAB_SET_NAME,
       ROGUE_MAX_HIT_TRACKING_ENABLED: Config.ROGUE_MAX_HIT_TRACKING_ENABLED,
       ROGUE_EVADE_TRACKING_ENABLED: Config.ROGUE_EVADE_TRACKING_ENABLED,
@@ -351,6 +356,7 @@ function writeSettingsNow(): void {
       WEAVE_KEY_DISPLAY:          Config.WEAVE_KEY_DISPLAY,
     }
     for (const key of SETTING_KEYS) data[key] = (Config as Record<string, unknown>)[key]   // schema-driven keys
+    Object.assign(data, defaultFlags)   // Config holds the active character's values; those live in CHARACTER_MODES
     if (pos) { data.windowX = pos[0]; data.windowY = pos[1] }
     // Atomic write (tmp + rename) so a crash/kill mid-write can't leave a truncated file that
     // fails to parse on next launch and silently resets the tracking source to the default.
@@ -425,8 +431,8 @@ function isPosVisible(x: number, y: number): boolean {
   })
 }
 
-/** Resize the overlay after Tanking Mode is switched. It grows downward; near the bottom of the screen it
- *  moves up just enough to fit, and moves back down by that amount when the panel goes away. */
+/** Resize the overlay after its mode changed. It grows downward; near the bottom of the screen it moves up
+ *  just enough to fit, and moves back down by up to that amount when it shrinks again. */
 let tankShiftUp = 0
 function applyOverlaySize(): void {
   if (!win) return
@@ -436,20 +442,56 @@ function applyOverlaySize(): void {
   let y = b.y
   if (height > b.height) {
     const { workArea } = screen.getDisplayMatching(b)
-    tankShiftUp = Math.max(0, Math.min(y - workArea.y, y + height - (workArea.y + workArea.height)))
-    y -= tankShiftUp
+    const up = Math.max(0, Math.min(y - workArea.y, y + height - (workArea.y + workArea.height)))
+    y -= up
+    tankShiftUp += up
   } else {
-    y += tankShiftUp
-    tankShiftUp = 0
+    const down = Math.min(tankShiftUp, b.height - height)
+    y += down
+    tankShiftUp -= down
   }
   win.setBounds({ x: b.x, y, width: b.width, height })
 }
 
-export function setTankingMode(on: boolean): void {
-  Config.TANKING_MODE = on
-  win?.webContents.send(IPC.CONFIG_PATCH, { TANKING_MODE: on })
+// ── Modes (weave / rogue / tank), optionally per character ────
+
+/** The user's toggles for characters without a mode of their own. Config holds the values in effect. */
+let defaultFlags: ModeFlags = currentFlags()
+
+function currentFlags(): ModeFlags {
+  return { ROGUE_MODE_ENABLED: Config.ROGUE_MODE_ENABLED, TANKING_MODE: Config.TANKING_MODE, TANK_HIDE_TRACK: Config.TANK_HIDE_TRACK }
+}
+
+function modeState(): Record<string, unknown> {
+  return { active: identifiedCharacterName, flags: currentFlags(), characters: Config.CHARACTER_MODES }
+}
+
+/** Put the active character's mode (or the defaults) into effect everywhere. */
+function applyModes(): void {
+  const key = findCharacter(Config.CHARACTER_MODES, identifiedCharacterName)
+  Object.assign(Config, key ? CHARACTER_MODES[Config.CHARACTER_MODES[key]].flags : defaultFlags)
+  win?.webContents.send(IPC.CONFIG_PATCH, { TANKING_MODE: Config.TANKING_MODE, TANK_HIDE_TRACK: Config.TANK_HIDE_TRACK })
+  sendFlags()
   applyOverlaySize()
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(IPC.MODES_CHANGED, modeState())
+}
+
+/** A toggle was flipped (Settings, tray or Jump List). */
+function setModes(patch: Partial<ModeFlags>): void {
+  const next = changeFlags(currentFlags(), patch)
+  const key = findCharacter(Config.CHARACTER_MODES, identifiedCharacterName)
+  if (key) Config.CHARACTER_MODES[key] = modeOf(next)
+  else defaultFlags = next
+  applyModes()
   saveSettings()
+}
+
+/** The active character is known: apply its ignore setting and mode. */
+function identifyCharacter(name: string): void {
+  if (!name) return
+  identifiedCharacterName = name
+  updateOverlayAlwaysOnTop()
+  applyModes()
 }
 
 export function resetWindowPosition(): void {
@@ -780,8 +822,7 @@ function startHybridReader(): void {
   }
 
   const zealReader = new ZealReader(Config, forwardZealEvent, (name) => {
-    identifiedCharacterName = name
-    updateOverlayAlwaysOnTop()
+    identifyCharacter(name)
     // ZealReader already populated Config.LEADERBOARD_CHARACTER_NAME (if the
     // user hadn't already set one). Propagate it to the overlay/settings
     // renderers — each runs its own Config instance — and persist it, so
@@ -869,14 +910,13 @@ function startZealFullReader(): void {
   let announcedName = ''
   let sidecarName = ''
   const zealReader = new ZealReader(Config, forwardEvent, (name) => {
-    identifiedCharacterName = name
+    identifyCharacter(name)
     // No log file names the character here, so the pipe's character IS the active player: it also
     // drives the leaderboard name (as a log filename does in Log mode) and that character's weapons.
     // Zeal itself only fills LEADERBOARD_CHARACTER_NAME when empty, which left the overlay stuck on
     // whichever name was saved.
     Config.LEADERBOARD_CHARACTER_NAME = name
     applyCharacterWeapons(name, true)
-    updateOverlayAlwaysOnTop()
     win?.webContents.send(IPC.CHARACTER_DETECTED, name)
     if (settingsWin && !settingsWin.isDestroyed()) {
       settingsWin.webContents.send(IPC.CHARACTER_DETECTED, name)
@@ -988,15 +1028,12 @@ function handleLogSelected(p: string): void {
     startZealLogSidecar('', p)
     return
   }
-  // Auto-derive character name from log filename: eqlog_CharName_Server.txt
-  const filename = path.basename(p)
-  const m = filename.match(/^eqlog_([^_]+)_/i)
-  if (m) {
-    identifiedCharacterName = m[1]
-    Config.LEADERBOARD_CHARACTER_NAME = m[1]
-    applyCharacterWeapons(m[1], true)
+  const name = characterFromLog(p)
+  if (name) {
+    identifyCharacter(name)
+    Config.LEADERBOARD_CHARACTER_NAME = name
+    applyCharacterWeapons(name, true)
   }
-  updateOverlayAlwaysOnTop()
   if (Config.TRACKING_SOURCE === 'hybrid') {
     startHybridReader()
   } else {
@@ -1250,6 +1287,8 @@ function setupIPC(): void {
     AUTO_DETECT_LOG:          Config.AUTO_DETECT_LOG,
     LEADERBOARD_CHARACTER_NAME: Config.LEADERBOARD_CHARACTER_NAME,
     IGNORED_CHARACTERS:         Config.IGNORED_CHARACTERS,
+    CHARACTER_MODES:            Config.CHARACTER_MODES,
+    ACTIVE_CHARACTER:           identifiedCharacterName,
     ROGUE_MODE_ENABLED:         Config.ROGUE_MODE_ENABLED,
     ROGUE_BACKSTAB_SET_NAME:    Config.ROGUE_BACKSTAB_SET_NAME,
     ROGUE_MAX_HIT_TRACKING_ENABLED: Config.ROGUE_MAX_HIT_TRACKING_ENABLED,
@@ -1266,8 +1305,8 @@ function setupIPC(): void {
     if (def) {
       const v = coerceSetting(def, value)
       if (v === undefined) return
+      if (key === 'TANKING_MODE' || key === 'TANK_HIDE_TRACK') { setModes({ [key]: v as boolean }); return }
       ;(Config as Record<string, unknown>)[key] = v
-      if (key === 'TANKING_MODE') { setTankingMode(v as boolean); return }   // also resizes the window
       if (def.overlay) win?.webContents.send(IPC.CONFIG_PATCH, { [key]: v })
       saveSettings()
       return
@@ -1397,8 +1436,12 @@ function setupIPC(): void {
         break
 
       case 'ROGUE_MODE_ENABLED':
-        Config.ROGUE_MODE_ENABLED = value as boolean
-        sendFlags()
+        setModes({ ROGUE_MODE_ENABLED: value === true })
+        break
+
+      case 'CHARACTER_MODES':
+        Config.CHARACTER_MODES = cleanModes(value)
+        applyModes()
         break
 
       case 'ROGUE_BACKSTAB_SET_NAME':
@@ -1768,9 +1811,7 @@ if (!gotLock) {
       saveSettings()
     }
     if (argv.includes('--toggle-rogue-mode')) {
-      Config.ROGUE_MODE_ENABLED = !Config.ROGUE_MODE_ENABLED
-      sendFlags()
-      saveSettings()
+      setModes({ ROGUE_MODE_ENABLED: !Config.ROGUE_MODE_ENABLED })
     }
     if (argv.includes('--toggle-audio')) {
       Config.AUDIO_ENABLED = !Config.AUDIO_ENABLED
@@ -1794,6 +1835,8 @@ app.whenReady().then(async () => {
   leaderboardManager = new LeaderboardManager(configDir())
   startLeaderboardRetryLoop()
   setupIPC()
+  // In the log-based modes the last log names the character, so its mode applies from the first frame.
+  if (Config.TRACKING_SOURCE !== 'zealfull') identifyCharacter(characterFromLog(loadLastLog()))
   createWindow()
   startWeaveKeyMonitor()
   startZealUpdateCheck()
@@ -1808,7 +1851,7 @@ app.whenReady().then(async () => {
   appTray = createTray(win!, () => app.quit(), saveSettings, async () => {
     const p = await pickLogFile()
     if (p) handleLogSelected(p)
-  }, resetWindowPosition, createSettingsWindow, createLeaderboardWindow, setTankingMode)
+  }, resetWindowPosition, createSettingsWindow, createLeaderboardWindow, setModes)
 
   // Check for updates (no-op in dev mode)
   setupAutoUpdater()
@@ -1869,6 +1912,7 @@ app.whenReady().then(async () => {
       // Prompt for file
       pickLogFile().then(p => {
         if (p) {
+          identifyCharacter(characterFromLog(p))
           startReader(p)
           win?.webContents.send(IPC.LOG_SELECTED, p)
         }

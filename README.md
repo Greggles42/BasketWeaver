@@ -113,7 +113,7 @@ Basketweaver detects the following buffs and disciplines from the log and tracks
 | **Savagery** | Flagged active; audio cue on gain |
 | **Innerflame** | Flagged active; audio cue on gain |
 | **Whirlwind** | Flagged active |
-| **Evasive** / **Defensive** (Warrior) | Flagged active for 3 min, then shared discipline cooldown; your own use only |
+| **Evasive** / **Defensive** (Warrior) | Flagged active for 3 min with a countdown in seconds, then shared discipline cooldown; your own use only |
 
 Active buffs at fight start are recorded with each leaderboard entry.
 

@@ -33,6 +33,7 @@ export const SETTINGS: Record<string, SettingDef> = {
   KEYSTROKE_GRADING:        bool(true),
   TANK_DEATH_MONITOR:       bool(true),
   TANKING_MODE:             bool(true),
+  TANK_HIDE_TRACK:          bool(true),
   INFERRED_DW_CHECKS:       bool(true),
   DW_NO_ROLL_MODE:          en(true, ['on', 'off', 'hit', 'miss']),
   WEAVE_AUDIO_MODE:         en(true, ['standard', 'allHit', 'noRollWhiff']),
@@ -47,6 +48,7 @@ export const SETTINGS: Record<string, SettingDef> = {
   CHARACTER_LEVEL:          num(true, 1, 65),
   // ── Cosmetics / feedback ──────────────────────────────────
   SHOW_ALL_CRITS:           bool(true),
+  HIGH_VIS_DISCIPLINES:     bool(true),
   POSITIVE_AUDIO_IN_WINDOW: bool(true),
   FIST_SOUND_ON_MISS:       bool(true),
   TRIPLE_ATTACK_DETECTION_ENABLED: bool(true),
